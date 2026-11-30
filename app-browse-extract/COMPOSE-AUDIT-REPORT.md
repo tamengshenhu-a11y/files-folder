@@ -1,6 +1,6 @@
 # Jetpack Compose Audit Report
 
-Target: `app-browse-extract`（閲覧・解凍(仮)）
+Target: `app-browse-extract`（Pawchive Folder。監査時の名前は 閲覧・解凍(仮)）
 Date: 2026-11-29
 Scope: `app-browse-extract/src/main/kotlin`（新規に書いた画面・状態・ViewModel）。埋め込んでいる `:pawchive-core` と既存の Kemonos モジュールは対象外
 Excluded from scoring: `src/test`

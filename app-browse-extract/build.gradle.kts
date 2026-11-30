@@ -7,7 +7,7 @@ plugins {
 }
 
 /**
- * 閲覧・解凍(仮): browse and unpack what Pawchive downloads, and download it too.
+ * Pawchive Folder (formerly 閲覧・解凍(仮)): browse and unpack what Pawchive downloads, and download it too.
  *
  * Three menus in one apk. Browse and Unpack only look inside the download
  * root, so the rest of the phone's storage never gets in the way. Download
@@ -73,7 +73,7 @@ androidComponents {
         variant.outputs.forEach { output ->
             output.outputFileName.set(
                 output.versionName.orElse("0").map { versionName ->
-                    "BrowseExtract-$versionName-${variant.buildType}.apk"
+                    "PawchiveFolder-$versionName-${variant.buildType}.apk"
                 }
             )
         }

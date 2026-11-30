@@ -1,7 +1,7 @@
 <h1 align="center">files-folder</h1>
 
 <p align="center">
-  Android の「閲覧・解凍(仮)」アプリと、その土台になっている Kemonos 派生アプリのソース一式です。
+  Android アプリ「Pawchive Folder」と、その土台になっている Kemonos 派生アプリのソース一式です。
   <br/>
   This repository is an unofficial fork of <a href="https://github.com/Helandy/Kemonos">Kemonos</a> (MIT).
   It holds the source of a few Android apps built from one Gradle project.
@@ -13,14 +13,16 @@
 
 | モジュール | アプリ名 | applicationId | 内容 |
 |---|---|---|---|
-| `app-browse-extract` | 閲覧・解凍(仮) | `su.afk.kemonos.browseextract` | 保存したファイルの閲覧・解凍と、Pawchive からの一括ダウンロード。この fork の中心 |
+| `app-browse-extract` | Pawchive Folder | `su.afk.kemonos.browseextract` | 保存したファイルの閲覧・解凍と、Pawchive からの一括ダウンロード。この fork の中心 |
 | `app-pawchive` | Kemonos Pawchive | `su.afk.kemonos.pawchive` | Pawchive 専用のダウンローダー |
 | `app-lite` | Kemonos Lite | `su.afk.kemonos.lite` | ダウンロードだけに絞った版 |
 | `app` | Kemonos | `su.afk.kemonos` | 元の Kemonos とほぼ同じ全機能版(PikPak 転送を追加) |
 
 Pawchive の画面とダウンロード処理は、ライブラリモジュール `pawchive-core` にまとめてあります。`app-pawchive` と `app-browse-extract` は、どちらもこれを組み込んでいます。
 
-## 閲覧・解凍(仮)
+## Pawchive Folder
+
+以前は「閲覧・解凍(仮)」という仮の名前でした。
 
 下のメニューは「閲覧」「解凍」「ダウンロード」「壁紙」の 4 つです。
 
@@ -74,7 +76,7 @@ Pawchive の運営が出しているお願いに合わせて、次のように�
 JDK 21 と Android SDK(compileSdk 37、minSdk 27)が必要です。
 
 ```sh
-./gradlew :app-browse-extract:assembleDebug   # 閲覧・解凍(仮)の debug APK
+./gradlew :app-browse-extract:assembleDebug   # Pawchive Folder の debug APK
 ./gradlew testDebugUnitTest                   # 単体テスト
 ./gradlew assembleRelease                     # release(署名なし)
 ```

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">閲覧・解凍(仮)</string>
-    <string name="wallpaper_label">閲覧・解凍 壁紙</string>
+    <string name="app_name">Pawchive Folder</string>
+    <string name="wallpaper_label">Pawchive Folder 壁紙</string>
     <string name="wallpaper_description">アルバムやフォルダの画像を、時間・ロック解除・タップで切り替える壁紙です。</string>
 </resources>

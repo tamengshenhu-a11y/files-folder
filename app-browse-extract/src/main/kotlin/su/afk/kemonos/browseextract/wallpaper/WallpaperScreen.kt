@@ -101,7 +101,7 @@ fun WallpaperScreen(vm: WallpaperViewModel) {
                     )
                 }.isSuccess
             if (!opened) {
-                android.widget.Toast.makeText(context, "この端末では壁紙の設定画面を開けませんでした。端末の設定の「壁紙」から「閲覧・解凍 壁紙」を選んでください。", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(context, "この端末では壁紙の設定画面を開けませんでした。端末の設定の「壁紙」から「${context.getString(su.afk.kemonos.browseextract.R.string.wallpaper_label)}」を選んでください。", android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
