@@ -13,11 +13,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import su.afk.kemonos.download.api.IArchivePasswordRetry
 import su.afk.kemonos.download.api.IBulkDownloadCanceller
+import su.afk.kemonos.download.api.IDownloadFolderOpener
+import su.afk.kemonos.download.api.IDownloadRelocation
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
 import su.afk.kemonos.download.domain.usecase.DeleteDownloadUseCase
 import su.afk.kemonos.download.domain.usecase.DeleteDownloadsUseCase
 import su.afk.kemonos.download.domain.usecase.RestartDownloadUseCase
-import su.afk.kemonos.download.domain.usecase.RestartDownloadsUseCase
+import su.afk.kemonos.download.domain.usecase.DownloadFeeder
 import su.afk.kemonos.download.domain.usecase.StopDownloadUseCase
 import su.afk.kemonos.download.domain.usecase.StopDownloadsUseCase
 import su.afk.kemonos.download.domain.usecase.CancelDownloadsUseCase
@@ -40,7 +42,7 @@ internal class DownloadsViewModel @Inject constructor(
     private val downloadManagerDataSource: DownloadManagerDataSource,
     private val stopDownloadUseCase: StopDownloadUseCase,
     private val restartDownloadUseCase: RestartDownloadUseCase,
-    private val restartDownloadsUseCase: RestartDownloadsUseCase,
+    private val feeder: DownloadFeeder,
     private val stopDownloadsUseCase: StopDownloadsUseCase,
     private val cancelDownloadsUseCase: CancelDownloadsUseCase,
     private val deleteDownloadUseCase: DeleteDownloadUseCase,
@@ -54,6 +56,8 @@ internal class DownloadsViewModel @Inject constructor(
     override val retryStorage: RetryStorage,
     private val archiveRetries: Set<@JvmSuppressWildcards IArchivePasswordRetry>,
     private val bulkCancellers: Set<@JvmSuppressWildcards IBulkDownloadCanceller>,
+    private val relocation: java.util.Optional<IDownloadRelocation>,
+    private val folderOpener: java.util.Optional<IDownloadFolderOpener>,
 ) : BaseViewModel<DownloadsState.State, DownloadsState.Event, UiEffect>(savedStateHandle) {
     private val refreshMutex = Mutex()
     private val speedMap = mutableMapOf<Long, SpeedPoint>()
@@ -93,6 +97,9 @@ internal class DownloadsViewModel @Inject constructor(
 
     init {
         observeUiSetting()
+
+        /** Ждущие места могли остаться с прошлого раза, когда ничего не качалось и раздавать было некому. */
+        feeder.kick()
 
         viewModelScope.launch {
             observeTrackedDownloads().collect { items ->
@@ -167,7 +174,12 @@ internal class DownloadsViewModel @Inject constructor(
             }
             if (trackedItems.isEmpty()) return@launch
 
-            val restartedIds = restartDownloadsUseCase(trackedItems)
+            /**
+             * Не разом, а по мере мест у загрузчика: десять перезапусков разом
+             * давали одиннадцать одновременных загрузок при просьбе о пяти.
+             */
+            feeder.restartLater(trackedItems)
+            val restartedIds = trackedItems.map { it.downloadId }
             refreshMutex.withLock {
                 restartedIds.forEach { downloadId ->
                     speedMap.remove(downloadId)
@@ -318,9 +330,16 @@ internal class DownloadsViewModel @Inject constructor(
         if (snapshots.isNotEmpty()) {
             lastSnapshots.putAll(snapshots)
         }
+        /**
+         * Строки, которых у загрузчика больше нет, — снятые: «Остановить всё»
+         * над списком, отмена очереди. Без этого список держал их последний
+         * снимок и показывал «Загружается, 0 B/s», пока экран не пересоздадут.
+         */
+        idsForQuery.forEach { id -> if (id >= 0 && id !in snapshots) lastSnapshots.remove(id) }
 
         val nowMs = System.currentTimeMillis()
 
+        val moves = relocation.orElse(null)
         val uiItems = tracked.map { item ->
             val snapshot = lastSnapshots[item.downloadId]
             val speed = calcSpeed(item.downloadId, snapshot, nowMs)
@@ -328,7 +347,7 @@ internal class DownloadsViewModel @Inject constructor(
                 tracked = item,
                 snapshot = snapshot,
                 speedBytesPerSec = speed,
-            )
+            ).let { ui -> if (moves == null) ui else relocate(ui, moves) }
         }
 
         persistFailedItems(uiItems = uiItems, seenAtMs = nowMs)
@@ -340,6 +359,30 @@ internal class DownloadsViewModel @Inject constructor(
                 lastUpdatedMs = nowMs,
             )
         }
+    }
+
+    /** Путь загрузчика → где файл теперь. Перенесённый файл больше не переезжает: считается один раз. */
+    private val relocatedUris = HashMap<String, String>()
+
+    private fun relocate(ui: DownloadUiItem, moves: IDownloadRelocation): DownloadUiItem {
+        val uri = ui.localUri ?: return ui
+        if (ui.status != DownloadManager.STATUS_SUCCESSFUL) return ui
+        relocatedUris[uri]?.let { return ui.copy(localUri = it) }
+        val moved = ui.relocated(moves)
+        moved.localUri?.takeIf { it != uri }?.let { relocatedUris[uri] = it }
+        return moved
+    }
+
+    /**
+     * Папка готового файла внутри приложения, если оно умеет её показать.
+     * @return false — пусть откроет система.
+     */
+    fun openFolderInApp(localUri: String): Boolean {
+        val opener = folderOpener.orElse(null) ?: return false
+        val path = runCatching { android.net.Uri.parse(localUri) }.getOrNull()
+            ?.takeIf { it.scheme.equals("file", ignoreCase = true) }
+            ?.path ?: return false
+        return runCatching { opener.openFolderOf(java.io.File(path)) }.getOrDefault(false)
     }
 
     private fun submitArchivePassword(downloadId: Long, password: String) {

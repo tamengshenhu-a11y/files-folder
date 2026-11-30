@@ -78,6 +78,8 @@ import kotlin.math.pow
 internal fun DownloadsScreen(
     state: DownloadsState.State,
     onEvent: (DownloadsState.Event) -> Unit,
+    /** Папка файла в самом приложении; false — открыть системой. */
+    onOpenFolderInApp: (String) -> Boolean = { false },
 ) {
     val filteredItems = state.items.filter { state.selectedFilter.matches(it.status) }
     val canRestartAll = state.items.any { it.isRestartable }
@@ -153,6 +155,7 @@ internal fun DownloadsScreen(
                         onPassword = { password ->
                             onEvent(DownloadsState.Event.SubmitArchivePassword(item.downloadId, password))
                         },
+                        onOpenFolderInApp = onOpenFolderInApp,
                     )
                 }
             }
@@ -342,6 +345,7 @@ private fun DownloadItemCard(
     onRestart: () -> Unit,
     onDelete: () -> Unit,
     onPassword: (String) -> Unit,
+    onOpenFolderInApp: (String) -> Boolean,
 ) {
     val context = LocalContext.current
 
@@ -408,10 +412,12 @@ private fun DownloadItemCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                openDownloadedLocation(
-                                    context = context,
-                                    localUri = item.localUri,
-                                )
+                                if (!onOpenFolderInApp(item.localUri)) {
+                                    openDownloadedLocation(
+                                        context = context,
+                                        localUri = item.localUri,
+                                    )
+                                }
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -537,6 +543,10 @@ private fun openDownloadedLocation(
     localUri: String,
 ) {
     val sourceUri = localUri.toUriOrNull() ?: return
+    /** file:// нельзя отдавать другим приложениям: папка во внутренней памяти открывается как документ. */
+    sourceUri.parentStorageDocumentUri()?.let { folder ->
+        if (context.tryOpenFolderDocument(folder)) return
+    }
     val folderUri = sourceUri.parentFolderUri()
         ?: sourceUri.asExternalStorageDocumentParentUri()
 
@@ -569,6 +579,31 @@ private fun Context.tryOpenUri(
 }
 
 private fun String.toUriOrNull(): Uri? = runCatching { toUri() }.getOrNull()
+
+/**
+ * Папка файла file:///storage/emulated/0/… как документ внутренней памяти:
+ * так её открывает системный файловый менеджер.
+ */
+private fun Uri.parentStorageDocumentUri(): Uri? {
+    if (!scheme.equals("file", ignoreCase = true)) return null
+    val parent = runCatching { File(path ?: return null).parentFile }.getOrNull() ?: return null
+    val normalized = parent.absolutePath.replace(File.separatorChar, '/')
+    if (!normalized.startsWith(EXTERNAL_STORAGE_PREFIX)) return null
+    val relative = normalized.removePrefix(EXTERNAL_STORAGE_PREFIX).trim('/')
+    /** Папки приложений (Android/data, Android/obb) файловый менеджер не показывает. */
+    if (relative == "Android" || relative.startsWith("Android/")) return null
+    return DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, "primary:$relative")
+}
+
+/** Без выдачи прав на URI: чужой документ не наш, выдать на него права нельзя. */
+private fun Context.tryOpenFolderDocument(uri: Uri): Boolean = runCatching {
+    startActivity(
+        Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+    true
+}.getOrDefault(false)
 
 private fun Uri.parentFolderUri(): Uri? = when (scheme?.lowercase()) {
     "file" -> {

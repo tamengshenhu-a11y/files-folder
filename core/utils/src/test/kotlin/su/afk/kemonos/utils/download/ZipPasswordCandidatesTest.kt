@@ -69,6 +69,22 @@ class ZipPasswordCandidatesTest {
         assertEquals("m4z8w", ZipPasswordCandidates.from(listOf("pass : m4z8w")).first())
     }
 
+    /** Самая частая подпись: прежде паролем выходило «ワード：…». */
+    @Test
+    fun `reads the full unpack password label`() {
+        assertEquals("upd8pass", ZipPasswordCandidates.from(listOf("解凍パスワード：upd8pass")).first())
+        assertEquals(
+            "upd8pass",
+            ZipPasswordCandidates.from(listOf("<p>テスト用の投稿です。</p><p>解凍パスワード：upd8pass</p>")).first(),
+        )
+    }
+
+    @Test
+    fun `reads a password introduced with wa`() {
+        assertEquals("secret", ZipPasswordCandidates.from(listOf("パスワードは「secret」です")).first())
+        assertEquals("abcd1234", ZipPasswordCandidates.from(listOf("パスワードは abcd1234 です")).first())
+    }
+
     @Test
     fun `reads an unpack label and a quoted password`() {
         val labeled = ZipPasswordCandidates.from(listOf("解凍パス: secret-1"))

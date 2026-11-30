@@ -1,0 +1,238 @@
+package su.afk.kemonos.browseextract.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import coil3.compose.AsyncImage
+import coil3.decode.BitmapFactoryDecoder
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
+import su.afk.kemonos.browseextract.files.FormatFamily
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+fun formatSize(bytes: Long): String = when {
+    bytes < 0 -> "…"
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024L * 1024 -> "%.1f KB".format(bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+}
+
+private val sameYear = SimpleDateFormat("M/d HH:mm", Locale.JAPAN)
+private val otherYear = SimpleDateFormat("yyyy/M/d", Locale.JAPAN)
+
+fun formatDate(ms: Long): String {
+    if (ms <= 0) return ""
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = ms }
+    return if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR)) sameYear.format(Date(ms)) else otherYear.format(Date(ms))
+}
+
+enum class TileBadge { NONE, LOCKED, DONE }
+
+/**
+ * The leading square of a row: a thumbnail for pictures and videos, otherwise
+ * the extension in the format's colour. Archives get a notch with their state.
+ */
+@Composable
+fun FormatTile(
+    file: File?,
+    extension: String,
+    family: FormatFamily?,
+    isDirectory: Boolean,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    badge: TileBadge = TileBadge.NONE,
+) {
+    val shape = RoundedCornerShape(size / 6)
+    Box(modifier.size(size)) {
+        when {
+            isDirectory -> Box(
+                Modifier.fillMaxSize().clip(shape).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(size * 0.5f),
+                )
+            }
+            file != null && (family == FormatFamily.IMAGE || family == FormatFamily.GIF || family == FormatFamily.VIDEO) ->
+                Thumbnail(file, extension, family, size, shape)
+            else -> ExtensionBlock(extension, family, size, shape, raised = badge != TileBadge.NONE)
+        }
+        if (badge != TileBadge.NONE) {
+            /**
+             * A notch cut out of the corner in the surface colour, holding the
+             * state icon in the state colour. A filled amber notch on an amber
+             * zip tile would vanish; a cut-out reads on every tile colour.
+             */
+            val status = LocalStatusColors.current
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(size * 0.44f)
+                    .clip(RoundedCornerShape(topStart = size / 5, bottomEnd = size / 6))
+                    .background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (badge == TileBadge.LOCKED) Icons.Default.Lock else Icons.Default.Check,
+                    contentDescription = if (badge == TileBadge.LOCKED) "パスワード付き" else "解凍済み",
+                    tint = if (badge == TileBadge.LOCKED) status.locked else status.done,
+                    modifier = Modifier.size(size * 0.28f),
+                )
+            }
+        }
+    }
+}
+
+/** @param raised moves the label up so a corner notch does not cover it. */
+@Composable
+private fun ExtensionBlock(extension: String, family: FormatFamily?, size: Dp, shape: RoundedCornerShape, raised: Boolean = false) {
+    Box(
+        Modifier.fillMaxSize().clip(shape).background(formatColor(family))
+            .padding(bottom = if (raised) size * 0.28f else 0.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val label = extension.ifEmpty { "file" }.take(5)
+        Text(
+            text = label,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * if (label.length <= 3) 0.3f else 0.24f).sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun Thumbnail(file: File, extension: String, family: FormatFamily?, size: Dp, shape: RoundedCornerShape) {
+    val context = LocalContext.current
+    val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
+    val request = remember(file, px, family) {
+        ImageRequest.Builder(context)
+            .data(file)
+            .size(px, px)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            /** A list full of moving GIFs is heavy; the first frame is enough here. */
+            .apply { if (family == FormatFamily.GIF) decoderFactory(BitmapFactoryDecoder.Factory()) }
+            .build()
+    }
+    /**
+     * The extension block sits underneath as placeholder and fallback, so a
+     * file that fails to decode still shows what it is. AsyncImage rather than
+     * SubcomposeAsyncImage: no subcomposition per row in long lists.
+     */
+    Box(Modifier.fillMaxSize().clip(shape)) {
+        ExtensionBlock(extension, family, size, shape)
+        AsyncImage(
+            model = request,
+            imageLoader = LocalFileImageLoader.current,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** Hands a file to another app: video players, PDF readers, art apps. */
+fun openExternally(context: Context, file: File, chooser: Boolean = false) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val view = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(if (chooser) Intent.createChooser(view, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else view)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "この形式を開けるアプリが見つかりません", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun shareFile(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+/** Shown instead of a list while all-files access is off. */
+@Composable
+fun AccessNeeded(rootPath: String, onGrant: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxSize().padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("ファイルへのアクセスを許可してください", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "ダウンロードしたファイルは $rootPath にあります。" +
+                "中を表示して解凍するには、Android の「すべてのファイルへのアクセス」が必要です。" +
+                "このアプリが読むのはこのフォルダの中だけです。",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 12.dp, bottom = 24.dp),
+        )
+        Button(onClick = onGrant, modifier = Modifier.fillMaxWidth()) { Text("設定でアクセスを許可") }
+    }
+}
+
+/** An empty list says what would fill it. */
+@Composable
+fun EmptyNote(title: String, body: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+}

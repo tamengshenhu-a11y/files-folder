@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <!--
+            Обновление приложения посреди загрузки: поднимает оборванные
+            очереди сразу, а не при следующем открытии. Сообщение шлёт сама
+            система и только этому приложению, поэтому приёмник закрыт.
+        -->
+        <receiver
+            android:name="su.afk.kemonos.pawchive.download.PawUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -17,6 +17,7 @@ class DownloadsNavigatorRegister @Inject constructor() : NavRegistrar {
                 DownloadsScreen(
                     state = state,
                     onEvent = event,
+                    onOpenFolderInApp = viewModel::openFolderInApp,
                 )
             }
         }

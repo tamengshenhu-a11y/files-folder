@@ -6,21 +6,31 @@ import android.database.Cursor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
+import su.afk.kemonos.download.inapp.InAppDownloader
 import kotlinx.coroutines.withContext
 import su.afk.kemonos.utils.DispatcherProvider
 import javax.inject.Inject
 
+/**
+ * Строки загрузок у того, кто их качает: у системного загрузчика или у
+ * приложения ([InAppDownloader]) — по номеру видно, у кого.
+ */
 internal class DownloadManagerDataSourceImpl @Inject constructor(
     @ApplicationContext context: Context,
     private val dispatchers: DispatcherProvider,
+    private val inApp: InAppDownloader,
 ) : DownloadManagerDataSource {
     private val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
     override suspend fun querySnapshots(ids: List<Long>): Map<Long, DownloadManagerSnapshot> = withContext(dispatchers.io) {
-        if (ids.isEmpty()) {
-            emptyMap()
+        if (ids.isEmpty()) return@withContext emptyMap()
+        val (own, system) = ids.distinct().filter { it >= 0L }.partition(inApp::isInApp)
+        val fromApp = if (own.isEmpty()) emptyMap() else inApp.snapshots(own)
+        if (system.isEmpty()) {
+            fromApp
         } else buildMap {
-            ids.distinct().chunked(QUERY_BATCH_SIZE).forEach { batch ->
+            putAll(fromApp)
+            system.chunked(QUERY_BATCH_SIZE).forEach { batch ->
                 val query = DownloadManager.Query().setFilterById(*batch.toLongArray())
                 val cursor = downloadManager.query(query)
                 cursor.use { c ->
@@ -57,8 +67,19 @@ internal class DownloadManagerDataSourceImpl @Inject constructor(
         }
     }
 
+    override suspend fun activeIds(): Set<Long> = withContext(dispatchers.io) {
+        val active = DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or DownloadManager.STATUS_PAUSED
+        val ids = HashSet<Long>()
+        runCatching { downloadManager.query(DownloadManager.Query().setFilterByStatus(active)) }.getOrNull()?.use { c ->
+            val idIndex = c.getColumnIndex(DownloadManager.COLUMN_ID)
+            while (c.moveToNext()) c.getLongOrDefault(idIndex, default = -1L).takeIf { it >= 0 }?.let(ids::add)
+        }
+        inApp.rowsWithStatus(active).mapTo(ids) { it.id }
+        ids
+    }
+
     override suspend fun remove(id: Long): Int = withContext(dispatchers.io) {
-        downloadManager.remove(id)
+        if (inApp.isInApp(id)) inApp.remove(id) else downloadManager.remove(id)
     }
 }
 

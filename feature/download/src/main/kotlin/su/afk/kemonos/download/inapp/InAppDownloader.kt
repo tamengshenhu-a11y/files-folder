@@ -1,0 +1,268 @@
+package su.afk.kemonos.download.inapp
+
+import android.app.DownloadManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
+import su.afk.kemonos.download.receiver.DownloadCompletionHandler
+import su.afk.kemonos.download.util.LoaderRow
+import su.afk.kemonos.utils.DispatcherProvider
+import su.afk.kemonos.utils.net.SourcePolitePolicy
+import su.afk.kemonos.utils.net.SourceRequestPacer
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Загрузки, которые качает само приложение ([InAppTransfer]), — для очередей,
+ * идущих в воркере с уведомлением.
+ *
+ * Снаружи выглядят как строки системного загрузчика: свой номер
+ * (от [ID_BASE] — у системного номера маленькие, у ждущих места
+ * отрицательные), те же статусы и причины. Поэтому список загрузок, счёт мест,
+ * остановка и перенос готового работают с ними, ничего о них не зная.
+ *
+ * Сколько качать одновременно, решает очередь загрузок, как и для системного
+ * ([su.afk.kemonos.download.util.DownloadUtil.awaitDownloadSlot]); здесь —
+ * только страховка на тот же предел.
+ */
+@Singleton
+internal class InAppDownloader @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val dispatchers: DispatcherProvider,
+    private val completion: dagger.Lazy<DownloadCompletionHandler>,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    private val rows = ConcurrentHashMap<Long, InAppRow>()
+    private val jobs = ConcurrentHashMap<Long, Job>()
+    private val running = Semaphore(SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
+    private val log = InAppTransferLog(File(context.filesDir, "inapp-downloads.log"))
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    @Volatile
+    private var loaded = false
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private val transfer by lazy {
+        InAppTransfer(
+            client = client,
+            userAgent = SourcePolitePolicy.userAgent(SourcePolitePolicy.APP_VERSION, SourcePolitePolicy.CONTACT),
+            waitTurn = { SourceRequestPacer.awaitTurn() },
+            network = ::networkState,
+        )
+    }
+
+    fun isInApp(id: Long): Boolean = id >= ID_BASE
+
+    /**
+     * Ставит файл и сразу начинает качать: место и очередь к серверу уже
+     * выстояны ([su.afk.kemonos.download.util.DownloadUtil.awaitDownloadSlot]).
+     */
+    suspend fun enqueue(url: String, destination: File, title: String, wifiOnly: Boolean): Long = withContext(dispatchers.io) {
+        ensureLoaded()
+        val id = nextId()
+        val row = InAppRow(
+            id = id,
+            url = url,
+            destination = destination.path,
+            title = title,
+            createdAtMs = System.currentTimeMillis(),
+            wifiOnly = wifiOnly,
+        )
+        rows[id] = row
+        synchronized(log) { log.added(row) }
+        start(id, turnTaken = true)
+        id
+    }
+
+    /**
+     * Продолжает загрузки, оборванные смертью процесса (обновление,
+     * система), с того байта, где они встали. Каждая встаёт в очередь к
+     * серверу заново.
+     *
+     * @return сколько продолжено.
+     */
+    suspend fun resume(ids: Collection<Long>): Int = withContext(dispatchers.io) {
+        ensureLoaded()
+        var resumed = 0
+        ids.filter(::isInApp).forEach { id ->
+            val row = rows[id] ?: return@forEach
+            if (row.isFinal || jobs[id]?.isActive == true) return@forEach
+            update(id) { it.copy(status = DownloadManager.STATUS_PENDING, reason = 0, modifiedAtMs = System.currentTimeMillis()) }
+            start(id, turnTaken = false)
+            resumed++
+        }
+        resumed
+    }
+
+    /**
+     * Снимает загрузку, как `DownloadManager.remove`: недокачанное удаляется,
+     * а готовый файл — только если он ещё лежит во временной папке.
+     */
+    suspend fun remove(id: Long): Int = withContext(dispatchers.io) {
+        ensureLoaded()
+        jobs.remove(id)?.cancelAndJoin()
+        val row = rows.remove(id) ?: return@withContext 0
+        row.partFile.delete()
+        if (row.status == DownloadManager.STATUS_SUCCESSFUL) {
+            row.localPath?.let(::File)?.takeIf { it.isFile && it.path.startsWith(File(row.destination).parentFile?.path ?: "\u0000") }?.delete()
+        }
+        synchronized(log) { log.removed(id) }
+        1
+    }
+
+    suspend fun snapshots(ids: Collection<Long>): Map<Long, DownloadManagerSnapshot> = withContext(dispatchers.io) {
+        ensureLoaded()
+        ids.mapNotNull { id -> rows[id]?.let { id to it.snapshot() } }.toMap()
+    }
+
+    suspend fun status(id: Long): Int? = withContext(dispatchers.io) {
+        ensureLoaded()
+        rows[id]?.status
+    }
+
+    /** Строки с этими статусами ([DownloadManager.STATUS_RUNNING] | …): для счёта мест. */
+    suspend fun rowsWithStatus(statusMask: Int): List<LoaderRow> = withContext(dispatchers.io) {
+        ensureLoaded()
+        rows.values.filter { it.status and statusMask != 0 }
+            .map { LoaderRow(id = it.id, status = it.status, reason = it.reason, lastModifiedMs = it.modifiedAtMs) }
+    }
+
+    private fun start(id: Long, turnTaken: Boolean) {
+        /** Ленивый: в [jobs] — раньше, чем она успеет кончиться и себя оттуда убрать. */
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val row = rows[id] ?: return@launch
+            val outcome = running.withPermit {
+                transfer.run(
+                    url = row.url,
+                    destination = File(row.destination),
+                    wifiOnly = row.wifiOnly,
+                    turnTaken = turnTaken,
+                ) { state -> onState(id, state) }
+            }
+            val ended = System.currentTimeMillis()
+            when (outcome) {
+                is TransferOutcome.Done -> update(id) {
+                    it.copy(
+                        status = DownloadManager.STATUS_SUCCESSFUL,
+                        reason = 0,
+                        totalBytes = outcome.bytes,
+                        doneBytes = outcome.bytes,
+                        localPath = outcome.file.path,
+                        modifiedAtMs = ended,
+                    )
+                }
+                is TransferOutcome.Failed -> {
+                    android.util.Log.i(TAG, "download failed: reason=${outcome.reason} '${row.title}'")
+                    /** Неудача окончательная: недокачанное во временной папке никому не нужно. */
+                    row.partFile.delete()
+                    update(id) { it.copy(status = DownloadManager.STATUS_FAILED, reason = outcome.reason, doneBytes = 0L, modifiedAtMs = ended) }
+                }
+            }
+            jobs.remove(id, coroutineContext.job)
+            /** Как DOWNLOAD_COMPLETE у системного: «файла нет», перенос, ждущие места. */
+            runCatching { completion.get().handle(id) }
+                .onFailure { android.util.Log.w(TAG, "completion handling failed", it) }
+        }
+        jobs[id] = job
+        job.start()
+    }
+
+    /** Байты — только в памяти; статус и причина — ещё и в журнал. */
+    private fun onState(id: Long, state: TransferState) {
+        var changed = false
+        /** computeIfPresent: снятую ([remove]) строку запоздалый отчёт не вернёт. */
+        val next = rows.computeIfPresent(id) { _, before ->
+            changed = before.status != state.status || before.reason != state.reason
+            before.copy(
+                status = state.status,
+                reason = state.reason,
+                doneBytes = state.doneBytes,
+                totalBytes = if (state.totalBytes >= 0) state.totalBytes else before.totalBytes,
+                modifiedAtMs = if (changed) System.currentTimeMillis() else before.modifiedAtMs,
+            )
+        } ?: return
+        if (changed) synchronized(log) { log.changed(next) }
+    }
+
+    private fun update(id: Long, change: (InAppRow) -> InAppRow) {
+        val next = rows.computeIfPresent(id) { _, row -> change(row) } ?: return
+        synchronized(log) {
+            log.changed(next)
+            log.compactIfLarge(rows.values)
+        }
+    }
+
+    private fun InAppRow.snapshot(): DownloadManagerSnapshot {
+        val done = if (status == DownloadManager.STATUS_SUCCESSFUL) totalBytes else doneBytes
+        return DownloadManagerSnapshot(
+            title = title,
+            status = status,
+            reason = reason,
+            bytesDownloaded = done,
+            totalBytes = totalBytes,
+            mediaType = null,
+            remoteUri = url,
+            localUri = localPath?.let { android.net.Uri.fromFile(File(it)).toString() },
+            lastModifiedMs = modifiedAtMs,
+        )
+    }
+
+    private fun ensureLoaded() {
+        if (loaded) return
+        synchronized(log) {
+            if (loaded) return
+            rows.putAll(log.load())
+            loaded = true
+        }
+    }
+
+    /** Номера не повторяются и после смерти процесса: счётчик — на диске, и не меньше уже выданных. */
+    private fun nextId(): Long = synchronized(prefs) {
+        val stored = prefs.getLong(KEY_NEXT_ID, ID_BASE + 1)
+        val seen = (rows.keys.maxOrNull() ?: ID_BASE) + 1
+        val id = maxOf(stored, seen)
+        prefs.edit().putLong(KEY_NEXT_ID, id + 1).commit()
+        id
+    }
+
+    private fun networkState(wifiOnly: Boolean): NetworkState {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkState.READY
+        val caps = runCatching { manager.getNetworkCapabilities(manager.activeNetwork) }.getOrNull()
+            ?: return NetworkState.NONE
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return NetworkState.NONE
+        if (wifiOnly && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return NetworkState.METERED
+        return NetworkState.READY
+    }
+
+    companion object {
+        /** Номера загрузок приложения: системный загрузчик до таких не дойдёт. */
+        const val ID_BASE = 1_000_000_000_000L
+        private const val PREFS = "inapp_downloads"
+        private const val KEY_NEXT_ID = "next_id"
+        private const val TAG = "KemonosBulk"
+    }
+}

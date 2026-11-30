@@ -1,0 +1,349 @@
+package su.afk.kemonos.browseextract.wallpaper
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import su.afk.kemonos.browseextract.files.DownloadRoot
+import su.afk.kemonos.browseextract.files.NaturalOrder
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+
+enum class WpTab(val label: String) { ALBUMS("アルバム"), FOLDERS("フォルダ"), SCHEDULE("スケジュール"), SETTINGS("設定") }
+
+/** Screens opened on top of the tabs. */
+sealed interface WpPage {
+    data class Album(val id: String) : WpPage
+    data class Folder(val path: String) : WpPage
+    data class Crop(val ref: ImageRef) : WpPage
+    data class EditSchedule(val schedule: WpSchedule, val isNew: Boolean) : WpPage
+    data class PickPictures(val albumId: String) : WpPage
+    data object ChooseFolder : WpPage
+}
+
+/** A folder being browsed in one of the pickers. */
+data class PickerFolder(
+    val dir: String,
+    val subfolders: List<String> = emptyList(),
+    val pictures: List<ImageRef> = emptyList(),
+    val selected: Set<ImageRef> = emptyList<ImageRef>().toSet(),
+    val loading: Boolean = true,
+)
+
+data class CropState(
+    val ref: ImageRef,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val mode: WpSize = WpSize.FIXED,
+    /** Crop per mode as edited; saved only with the check button. */
+    val crops: Map<WpSize, CropRect> = emptyMap(),
+    /** The picture could not be read (gone, or not a picture after all): nothing to crop. */
+    val unreadable: Boolean = false,
+)
+
+data class WpUi(
+    val tab: WpTab = WpTab.ALBUMS,
+    val pages: List<WpPage> = emptyList(),
+    /** Pictures of the album or folder page on top. */
+    val pictures: List<ImageRef> = emptyList(),
+    /** Album/folder -> (cover, count) for the lists. */
+    val covers: Map<WpSource, Pair<ImageRef?, Int>> = emptyMap(),
+    val ourWallpaperActive: Boolean = false,
+    val exactAlarms: Boolean = true,
+    val picker: PickerFolder? = null,
+    val crop: CropState? = null,
+    /** Set when the system's live wallpaper screen should open; cleared once opened. */
+    val openChooser: Boolean = false,
+    val screenWidth: Int = 1080,
+    val screenHeight: Int = 2400,
+)
+
+@HiltViewModel
+class WallpaperViewModel @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    val controller: WallpaperController,
+    private val root: DownloadRoot,
+) : ViewModel() {
+
+    val data: StateFlow<WpData> = controller.store.data
+
+    private val _ui = MutableStateFlow(WpUi())
+    val ui: StateFlow<WpUi> = _ui.asStateFlow()
+
+    private val store get() = controller.store
+
+    init {
+        val metrics = context.resources.displayMetrics
+        _ui.update { it.copy(screenWidth = minOf(metrics.widthPixels, metrics.heightPixels), screenHeight = maxOf(metrics.widthPixels, metrics.heightPixels)) }
+        /** Covers only depend on albums and folders: not redone on every wallpaper change. */
+        viewModelScope.launch {
+            store.data.map { it.albums to it.folders }.distinctUntilChanged().collect { loadCovers() }
+        }
+        viewModelScope.launch { root.layout.collect { saveFolder = it.root.absolutePath } }
+    }
+
+    /** On resume: the person may have set (or replaced) the wallpaper, or allowed exact alarms. */
+    fun refreshStatus() {
+        _ui.update { it.copy(ourWallpaperActive = controller.isOurWallpaperActive(), exactAlarms = controller.canScheduleExact()) }
+        controller.rescheduleAlarms()
+        _ui.value.pages.lastOrNull()?.let(::loadPage)
+    }
+
+    fun setTab(tab: WpTab) = _ui.update { it.copy(tab = tab) }
+
+    fun open(page: WpPage) {
+        _ui.update { it.copy(pages = it.pages + page) }
+        loadPage(page)
+    }
+
+    /** false when there is nothing to close: back then leaves the menu. */
+    fun back(): Boolean {
+        val closing = _ui.value.pages.lastOrNull() ?: return false
+        _ui.update {
+            it.copy(
+                pages = it.pages.dropLast(1),
+                picker = if (closing is WpPage.PickPictures || closing == WpPage.ChooseFolder) null else it.picker,
+                crop = if (closing is WpPage.Crop) null else it.crop,
+            )
+        }
+        _ui.value.pages.lastOrNull()?.let(::loadPage)
+        return true
+    }
+
+    private fun loadPage(page: WpPage) {
+        when (page) {
+            is WpPage.Album -> loadPictures(WpSource.Album(page.id))
+            is WpPage.Folder -> loadPictures(WpSource.Folder(page.path))
+            is WpPage.Crop -> loadCrop(page.ref)
+            is WpPage.PickPictures -> if (_ui.value.picker == null) browsePicker(startDir())
+            WpPage.ChooseFolder -> if (_ui.value.picker == null) browsePicker(startDir())
+            is WpPage.EditSchedule -> Unit
+        }
+    }
+
+    private fun loadPictures(source: WpSource) {
+        viewModelScope.launch {
+            val pictures = withContext(Dispatchers.IO) { WallpaperStore.picturesOf(store.data.value, source) }
+            _ui.update { it.copy(pictures = pictures) }
+        }
+    }
+
+    private fun loadCovers() {
+        viewModelScope.launch {
+            val data = store.data.value
+            val covers = withContext(Dispatchers.IO) {
+                WallpaperStore.allSources(data).associateWith { source ->
+                    val pictures = WallpaperStore.picturesOf(data, source)
+                    pictures.firstOrNull() to pictures.size
+                }
+            }
+            _ui.update { it.copy(covers = covers) }
+            _ui.value.pages.lastOrNull()?.let { page ->
+                if (page is WpPage.Album) loadPictures(WpSource.Album(page.id))
+            }
+        }
+    }
+
+    // ---- starting ------------------------------------------------------------------------
+
+    /**
+     * Shows [source] (from [startAt] when given). When this app's wallpaper is
+     * not the one in use, the system screen to set it opens: Android lets only
+     * the person confirm a live wallpaper.
+     */
+    fun start(source: WpSource, startAt: ImageRef? = null) {
+        viewModelScope.launch(Dispatchers.IO) { controller.switchTo(source, startAt) }
+        if (!controller.isOurWallpaperActive()) _ui.update { it.copy(openChooser = true) }
+    }
+
+    fun setAsWallpaper() = _ui.update { it.copy(openChooser = true) }
+
+    fun chooserOpened() = _ui.update { it.copy(openChooser = false) }
+
+    fun chooserIntent(): Intent = controller.chooserIntent()
+
+    // ---- albums and folders ---------------------------------------------------------------
+
+    fun createAlbum(name: String) {
+        val id = store.createAlbum(name)
+        open(WpPage.Album(id))
+    }
+
+    fun renameAlbum(id: String, name: String) = store.renameAlbum(id, name)
+
+    fun deleteAlbum(id: String) = store.deleteAlbum(id)
+
+    fun removeFromAlbum(id: String, ref: ImageRef) {
+        store.removeFromAlbum(id, ref)
+        _ui.update { it.copy(pictures = it.pictures - ref) }
+    }
+
+    /** Pictures chosen in the system file picker; access is kept across restarts. */
+    fun addPicked(albumId: String, uris: List<Uri>) {
+        val kept = uris.mapNotNull { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                uri.toString()
+            }.getOrNull()
+        }
+        if (kept.isNotEmpty()) store.addToAlbum(albumId, kept)
+    }
+
+    fun removeFolder(path: String) = store.removeFolder(path)
+
+    // ---- pickers -------------------------------------------------------------------------
+
+    /** The save folder (Pawchiv): pickers start there. */
+    @Volatile private var saveFolder: String = android.os.Environment.getExternalStorageDirectory().absolutePath
+
+    private fun startDir(): String = saveFolder.takeIf { File(it).isDirectory }
+        ?: android.os.Environment.getExternalStorageDirectory().absolutePath
+
+    fun browsePicker(dir: String) {
+        val keep = _ui.value.picker?.selected.orEmpty()
+        _ui.update { it.copy(picker = PickerFolder(dir = dir, selected = keep)) }
+        viewModelScope.launch {
+            val listed = withContext(Dispatchers.IO) {
+                val files = File(dir).listFiles().orEmpty().filter { !it.name.startsWith(".") }
+                val folders = files.filter { it.isDirectory }.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }.map { it.absolutePath }
+                folders to WallpaperStore.picturesIn(dir)
+            }
+            _ui.update { it.copy(picker = it.picker?.copy(subfolders = listed.first, pictures = listed.second, loading = false)) }
+        }
+    }
+
+    fun pickerUp() {
+        val dir = File(_ui.value.picker?.dir ?: return)
+        val storage = android.os.Environment.getExternalStorageDirectory().absolutePath
+        if (dir.absolutePath == storage) return
+        dir.parentFile?.let { browsePicker(it.absolutePath) }
+    }
+
+    fun togglePicked(ref: ImageRef) = _ui.update { s ->
+        val picker = s.picker ?: return@update s
+        val selected = if (ref in picker.selected) picker.selected - ref else picker.selected + ref
+        s.copy(picker = picker.copy(selected = selected))
+    }
+
+    fun pickAllHere() = _ui.update { s ->
+        val picker = s.picker ?: return@update s
+        s.copy(picker = picker.copy(selected = picker.selected + picker.pictures))
+    }
+
+    fun confirmPicked(albumId: String) {
+        val chosen = _ui.value.picker?.selected.orEmpty()
+        /** Kept in name order, folder by folder: the order they were browsed is not meaningful. */
+        store.addToAlbum(albumId, chosen.sortedWith { a, b -> NaturalOrder.compare(a, b) })
+        back()
+    }
+
+    fun confirmFolder() {
+        val dir = _ui.value.picker?.dir ?: return
+        store.addFolder(dir)
+        back()
+    }
+
+    // ---- crops ---------------------------------------------------------------------------
+
+    private fun loadCrop(ref: ImageRef) {
+        if (_ui.value.crop?.ref == ref) return
+        _ui.update { it.copy(crop = CropState(ref = ref, mode = store.data.value.settings.size)) }
+        viewModelScope.launch {
+            val (w, h) = withContext(Dispatchers.IO) { WallpaperBitmaps.size(context, ref) }
+            val saved = store.data.value.crops[ref].orEmpty()
+            _ui.update { s ->
+                val crop = s.crop?.takeIf { it.ref == ref } ?: return@update s
+                if (w <= 0 || h <= 0) return@update s.copy(crop = crop.copy(unreadable = true))
+                s.copy(crop = crop.copy(imageWidth = w, imageHeight = h, crops = WpSize.entries.associateWith { mode ->
+                    saved[mode] ?: CropMath.centred(w, h, aspect(mode))
+                }))
+            }
+        }
+    }
+
+    /** Width / height of the wallpaper in [mode]: the screen, or a square as tall as it. */
+    fun aspect(mode: WpSize): Float {
+        val s = _ui.value
+        return if (mode == WpSize.FIXED) s.screenWidth.toFloat() / s.screenHeight else 1f
+    }
+
+    fun setCropMode(mode: WpSize) = _ui.update { it.copy(crop = it.crop?.copy(mode = mode)) }
+
+    fun moveCrop(dx: Float, dy: Float, scale: Float) = _ui.update { s ->
+        val crop = s.crop ?: return@update s
+        val current = crop.crops[crop.mode] ?: return@update s
+        val moved = CropMath.moveAndScale(current, dx, dy, scale, crop.imageWidth, crop.imageHeight)
+        s.copy(crop = crop.copy(crops = crop.crops + (crop.mode to moved)))
+    }
+
+    fun resetCrop() = _ui.update { s ->
+        val crop = s.crop?.takeIf { it.imageWidth > 0 && it.imageHeight > 0 } ?: return@update s
+        s.copy(crop = crop.copy(crops = crop.crops + (crop.mode to CropMath.centred(crop.imageWidth, crop.imageHeight, aspect(crop.mode)))))
+    }
+
+    fun saveCrop() {
+        val crop = _ui.value.crop?.takeIf { it.imageWidth > 0 && it.imageHeight > 0 } ?: return
+        crop.crops.forEach { (mode, rect) ->
+            val centred = CropMath.centred(crop.imageWidth, crop.imageHeight, aspect(mode))
+            /** The centred default is what happens without a crop anyway: not stored, so no badge. */
+            store.setCrop(crop.ref, mode, rect.takeIf { !it.closeTo(centred) })
+        }
+        back()
+    }
+
+    fun cancelCrop() {
+        back()
+    }
+
+    // ---- schedules and settings ----------------------------------------------------------
+
+    fun newSchedule() = open(WpPage.EditSchedule(WpSchedule(id = UUID.randomUUID().toString(), hour = 8, minute = 0), isNew = true))
+
+    fun saveSchedule(schedule: WpSchedule) {
+        store.upsertSchedule(schedule)
+        controller.rescheduleAlarms()
+        back()
+    }
+
+    fun toggleSchedule(schedule: WpSchedule, active: Boolean) {
+        store.upsertSchedule(schedule.copy(active = active))
+        controller.rescheduleAlarms()
+    }
+
+    fun deleteSchedule(id: String) {
+        store.deleteSchedule(id)
+        controller.rescheduleAlarms()
+        back()
+    }
+
+    fun setInterval(interval: WpInterval) = store.update { it.copy(interval = interval) }
+
+    fun updateSettings(transform: (WpSettings) -> WpSettings) = store.update { it.copy(settings = transform(it.settings)) }
+
+    /** Android 12+: the screen where exact alarms are allowed for this app. */
+    fun exactAlarmIntent(): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+        } else {
+            null
+        }
+
+    private fun CropRect.closeTo(other: CropRect): Boolean =
+        kotlin.math.abs(left - other.left) < 0.002f && kotlin.math.abs(top - other.top) < 0.002f &&
+            kotlin.math.abs(right - other.right) < 0.002f && kotlin.math.abs(bottom - other.bottom) < 0.002f
+}

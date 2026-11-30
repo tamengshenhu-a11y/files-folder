@@ -12,7 +12,8 @@ internal class RestartDownloadUseCase @Inject constructor(
     private val trackedDownloadsRepository: ITrackedDownloadsRepository,
 ) {
     suspend operator fun invoke(trackedDownload: TrackedDownload): Long {
-        downloadManagerDataSource.remove(trackedDownload.downloadId)
+        /** У записи из пачки, ещё не отданной загрузчику, номер отрицательный и строки у него нет. */
+        if (trackedDownload.downloadId >= 0) downloadManagerDataSource.remove(trackedDownload.downloadId)
         val newId = downloadUtil.enqueueSystemDownload(
             url = trackedDownload.url,
             fileName = trackedDownload.fileName,

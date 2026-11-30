@@ -66,14 +66,24 @@ internal class PostDownloadDelegate @Inject constructor(
             return
         }
 
+        /**
+         * Пачкой, а не поштучно: десятки вложений разом — это и есть поток, о
+         * котором просил держатель файловых серверов. Файлы ждут места в
+         * списке загрузок и уходят загрузчику по пять, не чаще раза в секунду.
+         */
+        val post = state.post?.post
         itemsOf(state).forEachIndexed { index, item ->
-            download(
+            downloadUtil.enqueueWhenAllowed(
                 url = item.url,
                 fileName = item.fileName,
-                state = state,
-                sendEffect = sendEffect,
+                service = state.service,
+                creatorName = state.profile?.name,
+                postId = state.postId,
+                postTitle = post?.title,
+                postPublished = post?.published ?: post?.added,
                 fileIndex = index + 1,
             )
+            sendEffect(Effect.DownloadToast(item.fileName.orEmpty()))
         }
     }
 

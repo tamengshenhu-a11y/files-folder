@@ -53,28 +53,23 @@ internal class DownloadActionUseCasesTest {
     }
 
     @Test
-    fun restartAllRestartsEveryProvidedDownloadAndReturnsOldIds() = runBlocking {
+    fun restartOfAnEntryNeverHandedOverDoesNotTouchTheLoader() = runBlocking {
         val dataSource = FakeDownloadManagerDataSource()
         val downloadUtil = FakeDownloadUtil(newDownloadId = 200L)
         val repository = FakeTrackedDownloadsRepository()
-        val restartDownloadUseCase = RestartDownloadUseCase(
+        val useCase = RestartDownloadUseCase(
             downloadManagerDataSource = dataSource,
             downloadUtil = downloadUtil,
             trackedDownloadsRepository = repository,
         )
-        val useCase = RestartDownloadsUseCase(restartDownloadUseCase)
 
-        val restartedIds = useCase(
-            listOf(
-                trackedDownload(id = 100L),
-                trackedDownload(id = 101L),
-            )
-        )
+        /** A file queued as part of a batch waits under a negative number: the downloader has no row for it. */
+        val newId = useCase(trackedDownload(id = -1_764_000_000_001L))
 
-        assertEquals(listOf(100L, 101L), restartedIds)
-        assertEquals(listOf(100L, 101L), dataSource.removedIds)
-        assertEquals(listOf(100L, 101L), repository.deletedIds)
-        assertEquals(2, downloadUtil.enqueued.size)
+        assertEquals(200L, newId)
+        assertTrue(dataSource.removedIds.isEmpty())
+        assertEquals(listOf(-1_764_000_000_001L), repository.deletedIds)
+        assertEquals("file.zip", downloadUtil.enqueued.single().fileName)
     }
 
     @Test

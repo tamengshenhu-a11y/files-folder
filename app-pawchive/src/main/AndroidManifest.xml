@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
-        android:name=".PawApp"
+        android:name="su.afk.kemonos.pawchive.PawApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -26,7 +26,7 @@
         android:theme="@style/Theme.Kemonos">
 
         <activity
-            android:name=".PawActivity"
+            android:name="su.afk.kemonos.pawchive.PawActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/Theme.Kemonos">

@@ -1,0 +1,162 @@
+package su.afk.kemonos.browseextract.wallpaper
+
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
+import su.afk.kemonos.browseextract.files.FormatFamily
+import su.afk.kemonos.browseextract.files.NaturalOrder
+import su.afk.kemonos.browseextract.files.extensionOf
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Albums, folders, crops, schedules and settings of the wallpaper menu, kept
+ * as one JSON file in the app's private storage. Writes are small and rare
+ * (a tap in the menu, one wallpaper change), so they go straight to disk.
+ */
+@Singleton
+class WallpaperStore @Inject constructor(
+    @param:ApplicationContext context: Context,
+) {
+    private val file = File(context.filesDir, "wallpaper.json")
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val _data = MutableStateFlow(load())
+    val data: StateFlow<WpData> = _data.asStateFlow()
+
+    /**
+     * Changes the data at once; the file follows.
+     *
+     * From the main thread the write is put off a moment and done in the
+     * background, so dragging a slider does not rewrite the file on the UI
+     * thread dozens of times. From other threads (the wallpaper service, the
+     * alarm receiver) it is written right away: such a process may end soon.
+     */
+    fun update(transform: (WpData) -> WpData) {
+        val next = synchronized(this) {
+            val changed = transform(_data.value)
+            if (changed == _data.value) return
+            _data.value = changed
+            changed
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) scheduleWrite() else write(next)
+    }
+
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "wallpaper-store").apply { isDaemon = true } }
+    private val writePending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun scheduleWrite() {
+        if (!writePending.compareAndSet(false, true)) return
+        writer.execute {
+            Thread.sleep(WRITE_DELAY_MS)
+            writePending.set(false)
+            write(_data.value)
+        }
+    }
+
+    private val fileLock = Any()
+
+    private fun write(data: WpData) = synchronized(fileLock) {
+        runCatching {
+            val temp = File(file.parentFile, file.name + ".tmp")
+            temp.writeText(json.encodeToString(data))
+            if (!temp.renameTo(file)) {
+                file.writeText(temp.readText())
+                temp.delete()
+            }
+        }
+    }
+
+    private fun load(): WpData = runCatching {
+        if (file.isFile) json.decodeFromString<WpData>(file.readText()) else WpData()
+    }.getOrDefault(WpData())
+
+    // ---- albums and folders ---------------------------------------------------------------
+
+    fun createAlbum(name: String): String {
+        val id = UUID.randomUUID().toString()
+        update { it.copy(albums = it.albums + WpAlbum(id, name.trim().ifBlank { "アルバム ${it.albums.size + 1}" })) }
+        return id
+    }
+
+    fun renameAlbum(id: String, name: String) = update { d ->
+        d.copy(albums = d.albums.map { if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }) else it })
+    }
+
+    fun deleteAlbum(id: String) = update { d ->
+        d.copy(
+            albums = d.albums.filter { it.id != id },
+            active = d.active.takeUnless { it == WpSource.Album(id) },
+        )
+    }
+
+    /** Adds pictures the album does not have yet, keeping their order. */
+    fun addToAlbum(id: String, images: List<ImageRef>) = update { d ->
+        d.copy(albums = d.albums.map { album ->
+            if (album.id == id) album.copy(images = (album.images + images).distinct()) else album
+        })
+    }
+
+    fun removeFromAlbum(id: String, image: ImageRef) = update { d ->
+        d.copy(albums = d.albums.map { if (it.id == id) it.copy(images = it.images - image) else it })
+    }
+
+    fun addFolder(path: String) = update { d ->
+        if (d.folders.any { it.path == path }) d else d.copy(folders = d.folders + WpFolder(path))
+    }
+
+    fun removeFolder(path: String) = update { d ->
+        d.copy(
+            folders = d.folders.filter { it.path != path },
+            active = d.active.takeUnless { it == WpSource.Folder(path) },
+        )
+    }
+
+    fun setCrop(image: ImageRef, size: WpSize, crop: CropRect?) = update { d ->
+        val forImage = d.crops[image].orEmpty().let { if (crop == null) it - size else it + (size to crop) }
+        d.copy(crops = if (forImage.isEmpty()) d.crops - image else d.crops + (image to forImage))
+    }
+
+    fun upsertSchedule(schedule: WpSchedule) = update { d ->
+        val exists = d.schedules.any { it.id == schedule.id }
+        d.copy(schedules = if (exists) d.schedules.map { if (it.id == schedule.id) schedule else it } else d.schedules + schedule)
+    }
+
+    fun deleteSchedule(id: String) = update { d -> d.copy(schedules = d.schedules.filter { it.id != id }) }
+
+    companion object {
+        private const val WRITE_DELAY_MS = 300L
+
+        /** Pictures the wallpaper can show: decodable stills. Videos and GIF animation are left out. */
+        fun isPicture(name: String): Boolean = FormatFamily.of(extensionOf(name)) == FormatFamily.IMAGE
+
+        /** The pictures directly in [path], in name order. Reads the disk. */
+        fun picturesIn(path: String): List<ImageRef> =
+            File(path).listFiles().orEmpty()
+                .filter { it.isFile && !it.name.startsWith(".") && isPicture(it.name) }
+                .sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
+                .map { it.absolutePath }
+
+        /** The pictures of [source] as they are now. Reads the disk for folders. */
+        fun picturesOf(data: WpData, source: WpSource?): List<ImageRef> = when (source) {
+            is WpSource.Album -> data.albums.firstOrNull { it.id == source.id }?.images.orEmpty()
+                .filter { ref -> ref.startsWith("content://") || File(ref).isFile }
+            is WpSource.Folder -> picturesIn(source.path)
+            null -> emptyList()
+        }
+
+        /** Albums first, then folders, as listed in the menu. */
+        fun allSources(data: WpData): List<WpSource> =
+            data.albums.map { WpSource.Album(it.id) } + data.folders.map { WpSource.Folder(it.path) }
+
+        fun nameOf(data: WpData, source: WpSource?): String = when (source) {
+            is WpSource.Album -> data.albums.firstOrNull { it.id == source.id }?.name ?: "アルバム"
+            is WpSource.Folder -> File(source.path).name
+            null -> ""
+        }
+    }
+}

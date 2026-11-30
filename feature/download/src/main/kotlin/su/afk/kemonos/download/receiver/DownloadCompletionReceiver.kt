@@ -8,10 +8,14 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import su.afk.kemonos.download.domain.usecase.DownloadFeeder
+import su.afk.kemonos.download.api.IDownloadCompletionListener
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
 import su.afk.kemonos.storage.api.repository.download.IDeadSourceFilesRepository
 import su.afk.kemonos.utils.DispatcherProvider
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /**
  * Слушает, чем кончилась каждая системная загрузка.
@@ -28,10 +32,7 @@ import javax.inject.Inject
 internal class DownloadCompletionReceiver : BroadcastReceiver() {
 
     @Inject
-    lateinit var downloads: DownloadManagerDataSource
-
-    @Inject
-    lateinit var deadFiles: IDeadSourceFilesRepository
+    lateinit var handler: DownloadCompletionHandler
 
     @Inject
     lateinit var dispatchers: DispatcherProvider
@@ -50,11 +51,41 @@ internal class DownloadCompletionReceiver : BroadcastReceiver() {
 
         CoroutineScope(SupervisorJob() + dispatchers.io).launch {
             try {
-                record(id)
+                handler.handle(id)
             } finally {
                 pending.finish()
             }
         }
+    }
+}
+
+/**
+ * Что делать, когда загрузка кончилась, — у системного загрузчика
+ * ([DownloadCompletionReceiver]) и у своего
+ * ([su.afk.kemonos.download.inapp.InAppDownloader]) одинаково.
+ */
+@Singleton
+internal class DownloadCompletionHandler @Inject constructor(
+    private val downloads: DownloadManagerDataSource,
+    private val deadFiles: IDeadSourceFilesRepository,
+    /** Кому ещё надо знать о законченной загрузке: перенос, распаковка. */
+    private val listeners: Set<@JvmSuppressWildcards IDownloadCompletionListener>,
+    /** Место у загрузчика освободилось: следующая ждущая запись уходит ему сейчас. */
+    private val feeder: DownloadFeeder,
+) {
+
+    suspend fun handle(id: Long) {
+        runCatching { record(id) }
+        listeners.forEach { listener ->
+            runCatching { listener.onDownloadFinished(id) }
+                .onFailure { android.util.Log.w("KemonosBulk", "completion listener failed", it) }
+        }
+        /**
+         * Под тем же goAsync: процесс держат, пока раздатчик ставит. Не
+         * дольше бюджета — если сервер попросил паузу, остальное
+         * отдаст следующая законченная загрузка.
+         */
+        withTimeoutOrNull(FEED_BUDGET_MS) { runCatching { feeder.feed() } }
     }
 
     private suspend fun record(id: Long) {
@@ -85,5 +116,8 @@ internal class DownloadCompletionReceiver : BroadcastReceiver() {
     private companion object {
         /** Нет и не будет: удалён или спрятан навсегда. */
         val GONE_CODES = setOf(404, 410)
+
+        /** Сколько держать процесс ради раздачи ждущих: несколько постановок с паузой в секунду между ними. */
+        const val FEED_BUDGET_MS = 8_000L
     }
 }

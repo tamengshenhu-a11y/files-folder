@@ -8,6 +8,8 @@ android {
 }
 dependencies {
     implementation(libs.bundles.serialization.json)
+    /** Свои загрузки очередей (inapp): системный загрузчик в фоне держит квота заданий. */
+    implementation(libs.okhttp)
 
     implementation(project(":core:navigation"))
     implementation(project(":core:model"))

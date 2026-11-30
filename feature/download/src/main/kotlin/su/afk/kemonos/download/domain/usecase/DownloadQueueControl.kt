@@ -1,6 +1,5 @@
 package su.afk.kemonos.download.domain.usecase
 
-import android.app.DownloadManager
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +19,7 @@ internal class DownloadQueueControl @Inject constructor(
     private val trackedDownloads: ITrackedDownloadsRepository,
     private val downloadManager: DownloadManagerDataSource,
     private val stopDownloadUseCase: StopDownloadUseCase,
-    private val restartDownloadUseCase: RestartDownloadUseCase,
+    private val feeder: DownloadFeeder,
     private val dispatchers: DispatcherProvider,
 ) : IDownloadQueueControl {
 
@@ -49,33 +48,35 @@ internal class DownloadQueueControl @Inject constructor(
         }
     }
 
+    /** Не разом: перезапуски уходят загрузчику по мере мест ([DownloadFeeder]). */
     override suspend fun restartStopped(): Int {
         val stopped = trackedDownloads.observeAll().first()
             .filter { it.lastErrorLabel == USER_STOPPED_LABEL }
 
-        stopped.forEach { restartDownloadUseCase(it) }
+        feeder.restartLater(stopped)
         return stopped.size
     }
 
+    override fun kickWaiting() = feeder.kick()
+
+    /**
+     * Что в работе: у загрузчика качается, ждёт или на паузе — и то, что ждёт
+     * места в списке. Последнее тоже часть очереди: иначе «Остановить всё» его
+     * пропустило бы, и раздатчик отдал бы его загрузчику уже после остановки.
+     */
     private suspend fun activeIds(): List<Long> = withContext(dispatchers.io) {
         val tracked: List<TrackedDownload> = trackedDownloads.observeAll().first()
         if (tracked.isEmpty()) return@withContext emptyList()
 
-        val snapshots = downloadManager.querySnapshots(tracked.map { it.downloadId })
+        val active = downloadManager.activeIds()
 
         tracked.mapNotNull { item ->
-            val status = snapshots[item.downloadId]?.status ?: return@mapNotNull null
-            item.downloadId.takeIf { status in ACTIVE_STATUSES }
+            if (item.lastErrorLabel == WAITING_LABEL) return@mapNotNull item.downloadId
+            item.downloadId.takeIf { it in active }
         }
     }
 
     private companion object {
         const val POLL_INTERVAL_MS = 1500L
-
-        val ACTIVE_STATUSES = setOf(
-            DownloadManager.STATUS_RUNNING,
-            DownloadManager.STATUS_PENDING,
-            DownloadManager.STATUS_PAUSED,
-        )
     }
 }

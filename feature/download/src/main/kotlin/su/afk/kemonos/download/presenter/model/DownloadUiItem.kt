@@ -1,6 +1,7 @@
 package su.afk.kemonos.download.presenter.model
 
 import android.app.DownloadManager
+import su.afk.kemonos.download.api.IDownloadRelocation
 import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
 import su.afk.kemonos.storage.api.repository.download.TrackedDownload
 
@@ -29,6 +30,20 @@ internal data class DownloadUiItem(
                 status != DownloadManager.STATUS_RUNNING &&
                 status != DownloadManager.STATUS_PENDING
 
+    /**
+     * Готовый файл, перенесённый приложением после загрузчика, показывается
+     * и открывается там, где он теперь, а не там, куда его записал загрузчик.
+     */
+    fun relocated(relocation: IDownloadRelocation): DownloadUiItem {
+        if (status != DownloadManager.STATUS_SUCCESSFUL) return this
+        val uri = localUri ?: return this
+        val path = runCatching { android.net.Uri.parse(uri) }.getOrNull()
+            ?.takeIf { it.scheme.equals("file", ignoreCase = true) }
+            ?.path ?: return this
+        val now = relocation.currentPath(path) ?: return this
+        return copy(localUri = android.net.Uri.fromFile(java.io.File(now)).toString())
+    }
+
     companion object {
         const val STATUS_REMOVED = -1
 
@@ -37,6 +52,26 @@ internal data class DownloadUiItem(
             snapshot: DownloadManagerSnapshot?,
             speedBytesPerSec: Long,
         ): DownloadUiItem {
+            /**
+             * Ждёт места у загрузчика ([su.afk.kemonos.download.domain.usecase.DownloadFeeder]):
+             * для человека это «В очереди», что бы ни осталось у загрузчика от прошлой попытки.
+             */
+            if (tracked.lastErrorLabel == su.afk.kemonos.download.domain.usecase.WAITING_LABEL) {
+                return DownloadUiItem(
+                    downloadId = tracked.downloadId,
+                    title = tracked.fileName ?: snapshot?.title ?: "download-${tracked.downloadId}",
+                    status = DownloadManager.STATUS_PENDING,
+                    reasonCode = null,
+                    bytesDownloaded = 0L,
+                    totalBytes = -1L,
+                    speedBytesPerSec = 0L,
+                    mediaType = snapshot?.mediaType,
+                    remoteUri = tracked.url,
+                    localUri = null,
+                    lastModifiedMs = tracked.lastSeenAtMs,
+                    note = null,
+                )
+            }
             if (snapshot == null) {
                 return DownloadUiItem(
                     downloadId = tracked.downloadId,

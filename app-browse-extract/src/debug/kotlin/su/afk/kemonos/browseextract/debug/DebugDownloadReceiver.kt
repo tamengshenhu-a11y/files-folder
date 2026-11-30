@@ -1,0 +1,292 @@
+package su.afk.kemonos.browseextract.debug
+
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.work.WorkManager
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import su.afk.kemonos.domain.models.AttachmentDomain
+import su.afk.kemonos.domain.models.PostDomain
+import su.afk.kemonos.domain.models.post.CommentDomain
+import su.afk.kemonos.download.api.IDownloadUtil
+import su.afk.kemonos.pawchive.PawSite
+import su.afk.kemonos.pawchive.archive.PawDownloadFinisher
+import su.afk.kemonos.pawchive.download.PawDownloadRequest
+import su.afk.kemonos.pawchive.download.PawDownloadScheduler
+import su.afk.kemonos.pawchive.download.PawFileKind
+import su.afk.kemonos.pawchive.download.PawFileLedger
+import su.afk.kemonos.pawchive.download.PawPostHandoff
+import su.afk.kemonos.pawchive.download.PawSweeper
+import su.afk.kemonos.preferences.UrlPrefs
+import su.afk.kemonos.storage.api.repository.comments.IStoreCommentsRepository
+import su.afk.kemonos.storage.api.repository.download.ITrackedDownloadsRepository
+import java.io.File
+import java.security.MessageDigest
+import javax.inject.Inject
+
+/**
+ * Debug builds only: drives the real download path from adb without a
+ * Pawchive account. The DUMP permission keeps other apps out.
+ *
+ * One file — the system downloader into the private staging folder, the
+ * finisher's move into the save folder, unpacking and the duplicate record:
+ *
+ *   adb shell am broadcast -n su.afk.kemonos.browseextract/.debug.DebugDownloadReceiver \
+ *     --es url http://127.0.0.1:8765/pic.png --es creator c --es post 1 --es title t --es name pic.png --ei index 1
+ *   (add --ez nowait true and nobody waits for it, like a download restarted from the list)
+ *
+ * A whole queue through the real worker (posts handed over as a selection, so
+ * nothing is fetched from the source): file links go to `base` while it runs,
+ * and `restore` puts the file host setting back. `zippass` adds a locked zip
+ * per post whose password is written only in the post.
+ *
+ *   ... --es action batch --es base http://127.0.0.1:8765 --ei posts 4 --ei files 5 --es seed s1 [--es zippass pw]
+ *   ... --es action status        (logs every tracked download, the queue works and the unpack record)
+ *   ... --es action forget --es creator dbgupdate   (drops that creator's rows from the list)
+ *   ... --es action journal --es path /sdcard/Pawchiv/c/1/x.zip   (as if killed while unpacking it)
+ *   ... --es action restore
+ */
+@AndroidEntryPoint
+class DebugDownloadReceiver : BroadcastReceiver() {
+
+    @Inject lateinit var downloadUtil: IDownloadUtil
+    @Inject lateinit var finisher: PawDownloadFinisher
+    @Inject lateinit var ledger: PawFileLedger
+    @Inject lateinit var urlPrefs: UrlPrefs
+    @Inject lateinit var handoff: PawPostHandoff
+    @Inject lateinit var scheduler: PawDownloadScheduler
+    @Inject lateinit var tracked: ITrackedDownloadsRepository
+    @Inject lateinit var comments: IStoreCommentsRepository
+    @Inject lateinit var rowsOf: su.afk.kemonos.download.api.IDownloadRows
+
+    private val noComment = CommentDomain(
+        id = "0",
+        commenter = "0",
+        commenter_name = null,
+        content = "テスト用のコメント",
+        published = "2026-11-29T10:00:00",
+        revisions = emptyList(),
+    )
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        scope.launch {
+            try {
+                when (intent.getStringExtra("action")) {
+                    "batch" -> batch(context, intent)
+                    "status" -> status(context)
+                    "forget" -> forget(context, intent.getStringExtra("creator") ?: DEFAULT_CREATOR)
+                    "restore" -> restore(context)
+                    "journal" -> journal(context, intent)
+                    "queue" -> queue(intent)
+                    else -> single(intent)
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "debug action failed", error)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private fun single(intent: Intent) {
+        val url = intent.getStringExtra("url") ?: return
+        val creator = intent.getStringExtra("creator") ?: "debugcreator"
+        val post = intent.getStringExtra("post") ?: "1"
+        val title = intent.getStringExtra("title") ?: "debug post"
+        val name = intent.getStringExtra("name")
+        val index = intent.getIntExtra("index", 1)
+        val text = intent.getStringExtra("text").orEmpty()
+        /** Nobody waits for it, like a download restarted from the progress list. */
+        val noWait = intent.getBooleanExtra("nowait", false)
+        /** Waits for the download, which can outlast a receiver: runs on its own. */
+        scope.launch {
+            val onDisk = downloadUtil.isAlreadyOnDisk(url, name, "fanbox", creator, post, title, null, null, index)
+            val known = ledger.contains(url)
+            Log.i(TAG, "start url=$url onDisk=$onDisk inLedger=$known")
+            val id = downloadUtil.enqueueSystemDownload(url, name, "fanbox", creator, post, title, null, null, index)
+            Log.i(TAG, "enqueued id=$id${if (noWait) " (nobody waits)" else ""}")
+            if (noWait) return@launch
+            val passwordNeeded = finisher.settle(listOf(id), mapOf(post to text))
+            Log.i(TAG, "settled id=$id passwordNeeded=$passwordNeeded inLedger=${ledger.contains(url)}")
+        }
+    }
+
+    /**
+     * Queues files the way a post's "download all" does: they wait in the
+     * list and reach the downloader as places free up.
+     *
+     *   ... --es action queue --es base http://127.0.0.1:8765 --ei count 8 --es seed q1 --es creator dbgqueue
+     */
+    private suspend fun queue(intent: Intent) {
+        val base = intent.getStringExtra("base")?.trim()?.trimEnd('/') ?: return
+        val count = intent.getIntExtra("count", 8).coerceIn(1, 100)
+        val seed = intent.getStringExtra("seed") ?: "q1"
+        val creator = intent.getStringExtra("creator") ?: "dbgqueue"
+        repeat(count) { i ->
+            val hash = sha256("$seed-q-$i")
+            downloadUtil.enqueueWhenAllowed(
+                url = "$base/data/${hash.take(2)}/${hash.substring(2, 4)}/$hash.png?f=q$i.png",
+                fileName = "q$i.png",
+                service = "fanbox",
+                creatorName = creator,
+                postId = "9900",
+                postTitle = "queued batch",
+                fileIndex = i + 1,
+            )
+        }
+        Log.i(TAG, "queued $count files to wait for places")
+    }
+
+    /**
+     * Leaves the finisher's unpack record as a process killed in the middle of
+     * unpacking [path] would: the next sweep should unpack it again.
+     */
+    private fun journal(context: Context, intent: Intent) {
+        val path = intent.getStringExtra("path") ?: return
+        val id = intent.getLongExtra("id", 999_999L)
+        val file = File(context.filesDir, "paw-unpack-pending.txt")
+        file.appendText("$id\t$path\n")
+        Log.i(TAG, "journal now: ${file.readText().trim()}")
+    }
+
+    private suspend fun batch(context: Context, intent: Intent) {
+        val base = intent.getStringExtra("base")?.trim()?.trimEnd('/') ?: return
+        val posts = intent.getIntExtra("posts", 3).coerceIn(1, 50)
+        val files = intent.getIntExtra("files", 4).coerceIn(1, 50)
+        val creator = intent.getStringExtra("creator") ?: DEFAULT_CREATOR
+        val creatorId = intent.getStringExtra("creatorId") ?: "9200"
+        val seed = intent.getStringExtra("seed") ?: "s1"
+        /** Adds one locked zip per post whose password is only written in the post. */
+        val zipPassword = intent.getStringExtra("zippass")
+
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_HOST_BEFORE)) {
+            prefs.edit().putString(KEY_HOST_BEFORE, urlPrefs.fileHostOverride(PawSite.SITE).value).commit()
+        }
+        urlPrefs.setFileHostOverride(PawSite.SITE, base)
+        withTimeoutOrNull(5_000) { urlPrefs.fileHostOverride(PawSite.SITE).first { it == base } }
+
+        val list = (1..posts).map { p ->
+            PostDomain(
+                id = "$creatorId$p",
+                userId = creatorId,
+                service = "fanbox",
+                title = "update test $p",
+                content = zipPassword?.let { "<p>テスト用の投稿です。</p><p>解凍パスワード：$it</p>" } ?: "",
+                substring = null,
+                added = null,
+                published = "2026-11-%02dT10:00:00".format(p.coerceAtMost(28)),
+                edited = null,
+                file = null,
+                incompleteRewards = null,
+                poll = null,
+                attachments = (1..files).map { f ->
+                    val hash = sha256("$seed-$creatorId-$p-$f")
+                    AttachmentDomain(server = null, path = "/${hash.take(2)}/${hash.substring(2, 4)}/$hash.png", name = "pic$f.png")
+                } + listOfNotNull(zipPassword?.let {
+                    val hash = sha256("$seed-$creatorId-$p-zip")
+                    AttachmentDomain(server = null, path = "/${hash.take(2)}/${hash.substring(2, 4)}/$hash.zip", name = "archive.zip")
+                }),
+                tags = emptyList(),
+                nextId = null,
+                prevId = null,
+                favedSeq = null,
+                favCount = null,
+            )
+        }
+        /** A cached (empty) comment list: the worker would otherwise ask the real site for these made-up posts. */
+        list.forEach { post -> comments.updateComments(post.service, post.userId, post.id, listOf(noComment)) }
+        val path = handoff.saveMany(list)
+        scheduler.enqueue(
+            PawDownloadRequest(
+                service = "fanbox",
+                creatorId = creatorId,
+                creatorName = creator,
+                postId = null,
+                kinds = if (zipPassword != null) setOf(PawFileKind.IMAGE, PawFileKind.ZIP) else setOf(PawFileKind.IMAGE),
+                batchPath = path,
+            )
+        )
+        Log.i(TAG, "batch enqueued posts=$posts files=$files seed=$seed host=${urlPrefs.fileHostOverride(PawSite.SITE).value}")
+    }
+
+    /**
+     * Rows of both downloaders, asked in chunks: thousands of ids in one query
+     * break DownloadManager ("Expression tree is too large"). With more than
+     * [STATUS_ROWS] rows only the newest are listed, after the counts.
+     */
+    private suspend fun status(context: Context) {
+        val items = tracked.observeAll().first()
+        val rows = HashMap<Long, String>()
+        val counts = HashMap<String, Int>()
+        items.map { it.downloadId }.filter { it >= 0 }.chunked(400).forEach { chunk ->
+            rowsOf.rows(chunk).values.forEach { row ->
+                val kind = if (row.id >= 1_000_000_000_000L) "app" else "system"
+                counts.merge("$kind:${statusName(row.status)}", 1, Int::plus)
+                rows[row.id] = "$kind status=${statusName(row.status)} reason=${row.reason} bytes=${row.bytesSoFar}/${row.totalBytes} local=${row.localUri?.substringAfterLast("/files/")}"
+            }
+        }
+        Log.i(TAG, "status: ${items.size} tracked, ledger=${ledger.size()}, rows ${counts.toSortedMap()}")
+        items.sortedBy { it.downloadId }.takeLast(STATUS_ROWS).forEach { item ->
+            Log.i(TAG, "  #${item.downloadId} ${item.creatorName}/${item.postId}/${item.fileName} ${rows[item.downloadId] ?: "status=gone"} label=${item.lastErrorLabel}")
+        }
+        val works = WorkManager.getInstance(context).getWorkInfosByTag(PawDownloadScheduler.WORK_TAG).get()
+        works.forEach { Log.i(TAG, "  work ${it.id} state=${it.state} attempts=${it.runAttemptCount} stopReason=${it.stopReason}") }
+        val sweeps = WorkManager.getInstance(context).getWorkInfosByTag(PawSweeper.WORK_TAG).get()
+        sweeps.forEach { Log.i(TAG, "  sweep ${it.id} state=${it.state} attempts=${it.runAttemptCount}") }
+        val journal = File(context.filesDir, "paw-unpack-pending.txt")
+        Log.i(TAG, "  unpack journal: ${if (journal.isFile) journal.readText().trim().ifEmpty { "(empty)" } else "(none)"}")
+    }
+
+    private suspend fun forget(context: Context, creator: String) {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val mine = tracked.observeAll().first().filter { it.creatorName == creator }
+        mine.forEach { item ->
+            runCatching { manager.remove(item.downloadId) }
+            tracked.delete(item.downloadId)
+        }
+        Log.i(TAG, "forgot ${mine.size} rows of $creator")
+    }
+
+    private suspend fun restore(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_HOST_BEFORE)) {
+            Log.i(TAG, "restore: nothing to restore, host=${urlPrefs.fileHostOverride(PawSite.SITE).value}")
+            return
+        }
+        val before = prefs.getString(KEY_HOST_BEFORE, "").orEmpty()
+        urlPrefs.setFileHostOverride(PawSite.SITE, before)
+        prefs.edit().remove(KEY_HOST_BEFORE).commit()
+        Log.i(TAG, "restore: file host back to '$before'")
+    }
+
+    private fun statusName(status: Int): String = when (status) {
+        DownloadManager.STATUS_PENDING -> "PENDING"
+        DownloadManager.STATUS_RUNNING -> "RUNNING"
+        DownloadManager.STATUS_PAUSED -> "PAUSED"
+        DownloadManager.STATUS_SUCCESSFUL -> "OK"
+        DownloadManager.STATUS_FAILED -> "FAILED"
+        else -> status.toString()
+    }
+
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val TAG = "DebugDownload"
+        const val STATUS_ROWS = 60
+        const val PREFS = "debug_download"
+        const val KEY_HOST_BEFORE = "file_host_before"
+        const val DEFAULT_CREATOR = "dbgupdate"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}

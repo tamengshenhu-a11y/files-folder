@@ -14,7 +14,8 @@ plugins {
  * зависимостей, того нет и в apk.
  */
 android {
-    namespace = "su.afk.kemonos.pawchive"
+    /** Код лежит в :pawchive-core под su.afk.kemonos.pawchive; у оболочки своё имя, иначе R совпадёт. */
+    namespace = "su.afk.kemonos.pawchive.app"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
@@ -73,6 +74,8 @@ androidComponents {
 }
 
 dependencies {
+    implementation(project(":pawchive-core"))
+
     implementation(libs.bundles.hilt)
     ksp(libs.dagger.hilt.compiler)
     ksp(libs.androidx.hilt.compiler)

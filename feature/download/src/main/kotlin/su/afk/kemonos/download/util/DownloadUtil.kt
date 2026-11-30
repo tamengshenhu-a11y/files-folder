@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import su.afk.kemonos.domain.slug
+import su.afk.kemonos.download.api.IDownloadStaging
 import su.afk.kemonos.download.api.IDownloadUtil
 import su.afk.kemonos.preferences.domainResolver.IDomainResolver
 import su.afk.kemonos.preferences.domainResolver.selectedSiteByService
@@ -17,11 +18,17 @@ import su.afk.kemonos.preferences.ui.IUiSettingsReader
 import su.afk.kemonos.storage.api.repository.download.ITrackedDownloadsRepository
 import su.afk.kemonos.storage.api.repository.download.TrackedDownload
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import su.afk.kemonos.download.domain.usecase.DownloadFeeder
+import su.afk.kemonos.download.domain.usecase.WAITING_LABEL
+import su.afk.kemonos.download.inapp.InAppDownloader
 import su.afk.kemonos.utils.DispatcherProvider
 import su.afk.kemonos.utils.download.DownloadFileName
 import su.afk.kemonos.utils.net.SourcePolitePolicy
 import su.afk.kemonos.utils.net.SourceRequestPacer
 import javax.inject.Inject
+import javax.inject.Singleton
 
 private const val APP_DOWNLOAD_DIR = "Kemonos"
 private const val MAX_CREATOR_LEN = 50
@@ -34,17 +41,36 @@ private const val MAX_OUTSTANDING = 25
 /** Как часто жаловаться, если место так и не освободилось. */
 private const val STUCK_REPORT_MS = 30_000L
 private const val MAX_TITLE_DIR_LEN = 32
-private const val SERVER_BACKOFF_MS = 30_000L
+
+/** Сколько ждать, пока предыдущая загрузка начнётся ([DownloadUtil.awaitPreviousStart]): дольше — загрузчик её отложил. */
+private const val START_WAIT_MS = 5_000L
+private const val START_POLL_MS = 100L
+
+/** Промежуток после начала предыдущей загрузки: секунда, шаг опроса и разброс сети по дороге к серверу. */
+private const val AFTER_START_MS = 1_200L
+
+/** Всё, что ещё не кончилось: из этого считаются места ([slotUsage]). */
+private const val ACTIVE_STATUSES =
+    DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or DownloadManager.STATUS_PAUSED
 
 /**
  * Скачивает файл через системный DownloadManager.
+ *
+ * Один на процесс: в нём счёт мест и пауза, о которой просил сервер, — два
+ * экземпляра считали бы каждый своё.
  */
+@Singleton
 internal class DownloadUtil @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val uiSetting: IUiSettingsReader,
     private val domainResolver: IDomainResolver,
     private val trackedDownloadsRepository: ITrackedDownloadsRepository,
     private val dispatchers: DispatcherProvider,
+    private val staging: java.util.Optional<IDownloadStaging>,
+    /** Lazy: раздатчик сам ставит загрузки через этот же класс. */
+    private val feeder: dagger.Lazy<DownloadFeeder>,
+    /** Загрузки очередей, которые качает само приложение ([enqueueQueueDownload]). */
+    private val inApp: InAppDownloader,
 ) : IDownloadUtil {
 
     /**
@@ -57,24 +83,37 @@ internal class DownloadUtil @Inject constructor(
      * обратного. Не отданное ему в очередь не качается, поэтому придерживаем
      * здесь.
      */
-    override suspend fun awaitDownloadSlot() {
+    override suspend fun awaitDownloadSlot() = awaitSlot(ignoreHeldBack = false)
+
+    /**
+     * То же для очереди, чьи файлы качает само приложение: придержанная
+     * системой загрузка место занимает, но очередь не останавливает. Правило
+     * «ничего не отдавать, пока что-то придержано» — против залпа, когда
+     * системный загрузчик отпустит всё разом; своё он не держит, а пять мест
+     * так и остаются пятью. Без этого одна придержанная квотой системная
+     * загрузка (одиночная или оставшаяся с прошлой версии) стопорила бы
+     * очередь на полчаса.
+     */
+    override suspend fun awaitQueueSlot() =
+        awaitSlot(ignoreHeldBack = staging.orElse(null)?.transfersInProcess() == true)
+
+    private suspend fun awaitSlot(ignoreHeldBack: Boolean) = gate.withLock {
         val settings = uiSetting.prefs.first()
         val cap = settings.downloadConcurrency.coerceIn(1, SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
-        backoffIfServerAsked()
 
         var waitedMs = 0L
 
         while (true) {
-            val counts = downloadCounts()
-
-            if (hasDownloadRoom(
-                    running = counts.running,
-                    outstanding = counts.outstanding,
-                    cap = cap,
-                    maxOutstanding = MAX_OUTSTANDING,
-                )
-            ) {
-                break
+            honourServerPause()
+            if (hasRoom(cap, ignoreHeldBack)) {
+                awaitPreviousStart()
+                SourceRequestPacer.awaitTurn()
+                /**
+                 * Пока ждали своей очереди к серверу, место могла занять другая
+                 * постановка — вторая очередь, перезапуск из списка. Без этой
+                 * проверки обе проходили бы в одно и то же место.
+                 */
+                if (hasRoom(cap, ignoreHeldBack)) break
             }
 
             /**
@@ -85,46 +124,152 @@ internal class DownloadUtil @Inject constructor(
              * так, будто система усыпила приложение в фоне.
              */
             if (waitedMs > 0 && waitedMs % STUCK_REPORT_MS == 0L) {
+                val usage = slotUsage(loaderRows(ACTIVE_STATUSES), System.currentTimeMillis())
                 android.util.Log.w(
                     "KemonosBulk",
-                    "waiting ${waitedMs / 1000}s for a download slot: " +
-                        "running=${counts.running} outstanding=${counts.outstanding}",
+                    "waiting ${waitedMs / 1000}s for a download slot: running=${usage.running} " +
+                        "occupying=${usage.occupying} outstanding=${usage.outstanding} held back=${usage.deferred}",
                 )
             }
 
             delay(SLOT_POLL_MS)
             waitedMs += SLOT_POLL_MS
         }
-
-        SourceRequestPacer.awaitTurn()
     }
 
     /**
-     * Что сейчас у системного загрузчика нашего.
-     *
-     * Считать обе величины приходится порознь. Просьба держателя серверов — про
-     * одновременные загрузки, то есть про те, что действительно идут: лежащая
-     * в очереди ничего у него не просит и места среди пяти занимать не должна.
-     * Считая их вместе, подготовка однажды встала навсегда — пять штук,
-     * которые загрузчик отложил, выглядели как пять качающихся.
-     *
-     * Общее число всё же ограничено, но куда слабее: вываливать в системную
-     * очередь тысячи заданий незачем.
+     * Одна постановка за раз: проверка места, очередь к серверу и повторная
+     * проверка у разных постановок не перемежаются.
      */
-    private suspend fun downloadCounts(): DownloadCounts = withContext(dispatchers.io) {
+    private val gate = Mutex()
+
+    /** Последняя загрузка, отданная загрузчику, и когда: от её начала отсчитывается следующая. */
+    @Volatile
+    private var lastHandedId = -1L
+
+    @Volatile
+    private var lastHandedAtMs = 0L
+
+    /** Предыдущую загрузку застали ждущей старта дольше обычного: загрузчик её придерживал. */
+    @Volatile
+    private var heldBackId = -1L
+
+    /**
+     * Запрос уходит не в миг постановки, а когда загрузчик соберётся — через
+     * 0–0,5 с, а придержанный системой — хоть через минуты. Отсчёт от постановки
+     * давал серверу промежутки в 0,78 с, поэтому следующая постановка ждёт, пока
+     * предыдущая загрузка в самом деле начнётся (перестанет ждать старта:
+     * загрузчик отмечает это прямо перед запросом), и ещё [AFTER_START_MS] после
+     * того.
+     *
+     * Когда именно она началась, видно не всегда: если её застали уже идущей,
+     * отсчёт идёт с этой минуты — если её поставили только что или прежде
+     * видели ждущей (придержанную отпустило, и она могла начаться только что).
+     * Поставленная давно и сразу начатая отсчёта не держит.
+     */
+    private suspend fun awaitPreviousStart() {
+        val id = lastHandedId
+        if (id < 0) return
+        var waitedMs = 0L
+        while (statusOf(id) == DownloadManager.STATUS_PENDING) {
+            if (waitedMs >= START_WAIT_MS) {
+                /** Придержана: место не освободится, пока она не начнётся ([slotUsage]), — тогда и отсчитаем. */
+                heldBackId = id
+                return
+            }
+            delay(START_POLL_MS)
+            waitedMs += START_POLL_MS
+        }
+        val wasHeld = heldBackId == id
+        if (wasHeld) heldBackId = -1L
+        val justStarted = waitedMs > 0 || wasHeld ||
+            System.currentTimeMillis() - lastHandedAtMs < START_WAIT_MS
+        if (justStarted) delay(AFTER_START_MS)
+    }
+
+    private suspend fun statusOf(id: Long): Int? = withContext(dispatchers.io) {
+        if (inApp.isInApp(id)) return@withContext inApp.status(id)
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        runCatching {
+            manager.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                if (c.moveToFirst()) c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
+            }
+        }.getOrNull()
+    }
 
-        fun count(statuses: Int): Int = runCatching {
-            manager.query(DownloadManager.Query().setFilterByStatus(statuses))?.use { it.count }
-        }.getOrNull() ?: 0
+    /** Пауза, о которой просил сервер ([honourServerPause]). Трогается только под [gate]. */
+    private val cooldown = ServerCooldown()
+    private val seenSignals = HashSet<Long>()
 
-        DownloadCounts(
-            running = count(DownloadManager.STATUS_RUNNING),
-            outstanding = count(DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING),
+    /** Есть ли место прямо сейчас, без ожидания: для тех, кто отдаёт ждущие записи ([DownloadFeeder]). */
+    override suspend fun hasRoomNow(): Boolean {
+        val cap = uiSetting.prefs.first().downloadConcurrency.coerceIn(1, SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
+        return hasRoom(cap) && System.currentTimeMillis() >= cooldown.untilMs
+    }
+
+    private suspend fun hasRoom(cap: Int, ignoreHeldBack: Boolean = false): Boolean {
+        val usage = slotUsage(loaderRows(ACTIVE_STATUSES), System.currentTimeMillis())
+        return hasDownloadRoom(
+            occupying = usage.occupying,
+            outstanding = usage.outstanding,
+            cap = cap,
+            maxOutstanding = MAX_OUTSTANDING,
+            deferred = if (ignoreHeldBack) 0 else usage.deferred,
         )
     }
 
-    private data class DownloadCounts(val running: Int, val outstanding: Int)
+    /**
+     * Строки загрузчика с этими статусами: только нашего приложения — чужие
+     * загрузчик ему не показывает. Вместе со своими загрузками приложения: места
+     * у сервера общие.
+     */
+    private suspend fun loaderRows(statuses: Int): List<LoaderRow> =
+        systemRows(statuses) + inApp.rowsWithStatus(statuses)
+
+    private suspend fun systemRows(statuses: Int): List<LoaderRow> = withContext(dispatchers.io) {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = runCatching {
+            manager.query(DownloadManager.Query().setFilterByStatus(statuses))
+        }.getOrNull() ?: return@withContext emptyList()
+        cursor.use { c ->
+            val id = c.getColumnIndex(DownloadManager.COLUMN_ID)
+            val status = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            val reason = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+            val modified = c.getColumnIndex(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)
+            if (id < 0 || status < 0) return@withContext emptyList()
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        LoaderRow(
+                            id = c.getLong(id),
+                            status = c.getInt(status),
+                            reason = if (reason >= 0) c.getInt(reason) else 0,
+                            lastModifiedMs = if (modified >= 0) c.getLong(modified) else 0L,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Сервер попросил сбавить ([slowDownSignals]) — выжидаем, сколько он
+     * просил ([ServerCooldown]). Каждая просьба считается один раз.
+     */
+    private suspend fun honourServerPause() {
+        val now = System.currentTimeMillis()
+        val rows = loaderRows(DownloadManager.STATUS_FAILED or DownloadManager.STATUS_PAUSED)
+        val signals = slowDownSignals(rows, seenSignals, now)
+        seenSignals += signals.consumed
+        if (signals.slowDown && cooldown.asked(now, answeredAtMs = signals.latestMs)) {
+            android.util.Log.i(
+                "KemonosBulk",
+                "source asked to slow down: pausing ${(cooldown.untilMs - now) / 1000}s",
+            )
+        }
+        val wait = cooldown.untilMs - System.currentTimeMillis()
+        if (wait > 0) delay(wait)
+    }
 
     override suspend fun enqueueSystemDownload(
         url: String,
@@ -189,12 +334,23 @@ internal class DownloadUtil @Inject constructor(
             postTitle = postTitle,
         )
 
-        request.setDestinationInExternalPublicDir(
-            Environment.DIRECTORY_DOWNLOADS,
-            "$subDir/$safeName"
-        )
+        val stagingRoot = staging.orElse(null)?.root()
+        if (stagingRoot != null) {
+            /** Личная папка приложения: в Downloads ничего не ложится, готовый файл переносит приложение. */
+            val target = File(stagingRoot, "$subDir/$safeName")
+            withContext(dispatchers.io) { target.parentFile?.mkdirs() }
+            request.setDestinationUri(android.net.Uri.fromFile(target))
+        } else {
+            request.setDestinationInExternalPublicDir(
+                Environment.DIRECTORY_DOWNLOADS,
+                "$subDir/$safeName"
+            )
+        }
 
         val id = withContext(dispatchers.io) { downloadManager.enqueue(request) }
+        /** Время — раньше номера: кто увидел новый номер, видит и его время. */
+        lastHandedAtMs = System.currentTimeMillis()
+        lastHandedId = id
 
         trackedDownloadsRepository.upsert(
             TrackedDownload(
@@ -212,6 +368,68 @@ internal class DownloadUtil @Inject constructor(
 
         return id
     }
+
+    override suspend fun enqueueQueueDownload(
+        url: String,
+        fileName: String?,
+        service: String?,
+        creatorName: String?,
+        postId: String?,
+        postTitle: String?,
+        postIndex: Int?,
+        postPublished: String?,
+        fileIndex: Int,
+    ): Long {
+        val stagingRoot = staging.orElse(null)?.takeIf { it.transfersInProcess() }?.root()
+            ?: return enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex)
+        val settings = uiSetting.prefs.first()
+        val resolvedFileName = DownloadFileName.build(
+            postIndex = postIndex,
+            published = postPublished,
+            title = postTitle,
+            fileIndex = fileIndex,
+            originalName = fileName?.takeIf { it.isNotBlank() },
+            url = url,
+        )
+        val safeName = resolvedFileName.sanitizeFileName().ifBlank { "download" }
+        val subDir = buildSubDir(
+            mode = settings.downloadFolderMode,
+            addServiceName = settings.addServiceName,
+            rootFolder = settings.downloadRootFolder,
+            siteSlug = siteSlugOf(service),
+            service = service,
+            creatorName = creatorName,
+            postId = postId,
+            postTitle = postTitle,
+        )
+        /** Туда же, куда писал бы системный: готовое переносит приложение тем же путём. */
+        val target = File(stagingRoot, "$subDir/$safeName")
+        val id = inApp.enqueue(
+            url = url,
+            destination = target,
+            title = resolvedFileName,
+            wifiOnly = settings.downloadWifiOnly,
+        )
+        /** Время — раньше номера: кто увидел новый номер, видит и его время. */
+        lastHandedAtMs = System.currentTimeMillis()
+        lastHandedId = id
+
+        trackedDownloadsRepository.upsert(
+            TrackedDownload(
+                downloadId = id,
+                url = url,
+                fileName = resolvedFileName,
+                service = service,
+                creatorName = creatorName,
+                postId = postId,
+                postTitle = postTitle,
+                createdAtMs = System.currentTimeMillis(),
+            )
+        )
+        return id
+    }
+
+    override suspend fun resumeInterrupted(ids: Collection<Long>): Int = inApp.resume(ids)
 
     override suspend fun isAlreadyOnDisk(
         url: String,
@@ -247,47 +465,75 @@ internal class DownloadUtil @Inject constructor(
             postTitle = postTitle,
         )
         val relative = "$subDir/$safeName"
+        staging.orElse(null)?.root()?.let { root ->
+            val staged = File(root, relative)
+            if (staged.isFile && staged.length() > 0L) return@withContext true
+        }
         val inDownloads = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             relative,
         )
         if (inDownloads.isFile && inDownloads.length() > 0L) return@withContext true
         val aboveDownloads = File(Environment.getExternalStorageDirectory(), relative)
-        aboveDownloads.isFile && aboveDownloads.length() > 0L
+        if (aboveDownloads.isFile && aboveDownloads.length() > 0L) return@withContext true
+        /**
+         * Сборки, которые кладут файлы прямо в корень памяти, без папки
+         * приложения: /storage/emulated/0/<автор>/<пост>/<имя>.
+         */
+        val atStorageRoot = File(Environment.getExternalStorageDirectory(), relative.substringAfter('/'))
+        atStorageRoot.isFile && atStorageRoot.length() > 0L
     }
 
     /**
-     * 429 и 503 просят подождать. Ждём один раз на окно, а не перед каждым файлом:
-     * иначе одна ошибка растянула бы очередь на десятки минут.
+     * Файл из пачки ждёт места у загрузчика записью в списке («В очереди») и
+     * уходит ему, когда место освободится ([DownloadFeeder]).
+     *
+     * Номер записи отрицательный: у загрузчика её ещё нет, а настоящие номера
+     * он выдаёт с единицы.
      */
-    private suspend fun backoffIfServerAsked() {
+    override suspend fun enqueueWhenAllowed(
+        url: String,
+        fileName: String?,
+        service: String?,
+        creatorName: String?,
+        postId: String?,
+        postTitle: String?,
+        postIndex: Int?,
+        postPublished: String?,
+        fileIndex: Int,
+        overrideName: String?,
+    ) {
+        val resolvedFileName = overrideName?.takeIf { it.isNotBlank() }
+            ?: DownloadFileName.build(
+                postIndex = postIndex,
+                published = postPublished,
+                title = postTitle,
+                fileIndex = fileIndex,
+                originalName = fileName?.takeIf { it.isNotBlank() },
+                url = url,
+            )
         val now = System.currentTimeMillis()
-        if (now < backedOffUntilMs) {
-            delay(backedOffUntilMs - now)
-            return
-        }
-        if (!serverAskedToSlowDown()) return
-        backedOffUntilMs = now + SERVER_BACKOFF_MS
-        delay(SERVER_BACKOFF_MS)
+        val order = placeholderSeq.incrementAndGet()
+        trackedDownloadsRepository.upsert(
+            TrackedDownload(
+                downloadId = -(now * 1_000L + order % 1_000L),
+                url = url,
+                fileName = resolvedFileName,
+                service = service,
+                creatorName = creatorName,
+                postId = postId,
+                postTitle = postTitle,
+                createdAtMs = now,
+                lastStatus = DownloadManager.STATUS_PENDING,
+                lastErrorLabel = WAITING_LABEL,
+                /** Порядок ожидания: в пачке файлы уходят так, как их поставили. */
+                lastSeenAtMs = now + order % 1_000L,
+            )
+        )
+        feeder.get().kick()
     }
 
-    private fun serverAskedToSlowDown(): Boolean {
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val cursor = runCatching {
-            manager.query(DownloadManager.Query().setFilterByStatus(DownloadManager.STATUS_FAILED))
-        }.getOrNull() ?: return false
-        cursor.use {
-            val reason = it.getColumnIndex(DownloadManager.COLUMN_REASON)
-            if (reason < 0) return false
-            while (it.moveToNext()) {
-                val code = it.getInt(reason)
-                if (code == 429 || code == 503) return true
-            }
-        }
-        return false
-    }
-
-    private var backedOffUntilMs = 0L
+    private val placeholderSeq = java.util.concurrent.atomic.AtomicLong()
 
     /**
      * Слаг источника по сервису поста.

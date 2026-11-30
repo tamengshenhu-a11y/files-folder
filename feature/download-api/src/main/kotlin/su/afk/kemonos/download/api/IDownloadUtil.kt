@@ -59,4 +59,65 @@ interface IDownloadUtil {
      * один файл.
      */
     suspend fun awaitDownloadSlot()
+
+    /**
+     * Файл из пачки — «все файлы поста» и подобное: уходит загрузчику, когда
+     * у него освободится место, с тем же соблюдением просьбы держателя
+     * серверов, что и [awaitDownloadSlot]. До тех пор ждёт в списке загрузок,
+     * в том числе после закрытия приложения.
+     *
+     * Сразу не возвращает номер загрузки: его ещё нет.
+     */
+    suspend fun enqueueWhenAllowed(
+        url: String,
+        fileName: String?,
+        service: String? = null,
+        creatorName: String? = null,
+        postId: String? = null,
+        postTitle: String? = null,
+        postIndex: Int? = null,
+        postPublished: String? = null,
+        fileIndex: Int = 1,
+        overrideName: String? = null,
+    ) {
+        awaitDownloadSlot()
+        enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+    }
+
+    /** Есть ли место у загрузчика прямо сейчас. */
+    suspend fun hasRoomNow(): Boolean = true
+
+    /** [awaitDownloadSlot] перед [enqueueQueueDownload]: для файлов очереди в воркере с уведомлением. */
+    suspend fun awaitQueueSlot() = awaitDownloadSlot()
+
+    /**
+     * Файл очереди, которая идёт в воркере с уведомлением, — после
+     * [awaitDownloadSlot].
+     *
+     * Если приложение умеет ([IDownloadStaging.transfersInProcess]), файл
+     * качает оно само, в этом процессе: системный загрузчик в фоне держит
+     * квота заданий. Иначе — системный, как [enqueueSystemDownload].
+     *
+     * @return номер загрузки — его понимают те же списки и [IDownloadRows].
+     */
+    suspend fun enqueueQueueDownload(
+        url: String,
+        fileName: String?,
+        service: String? = null,
+        creatorName: String? = null,
+        postId: String? = null,
+        postTitle: String? = null,
+        postIndex: Int? = null,
+        postPublished: String? = null,
+        fileIndex: Int = 1,
+    ): Long = enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex)
+
+    /**
+     * Продолжает загрузки [enqueueQueueDownload], которые оборвала смерть
+     * процесса (обновление приложения, система), с того места, где они встали.
+     * Системные продолжает сам системный загрузчик — их это не касается.
+     *
+     * @return сколько продолжено.
+     */
+    suspend fun resumeInterrupted(ids: Collection<Long>): Int = 0
 }

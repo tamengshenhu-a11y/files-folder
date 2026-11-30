@@ -1,0 +1,110 @@
+package su.afk.kemonos.browseextract.di
+
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import su.afk.kemonos.browseextract.extract.ExtractService
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import su.afk.kemonos.browseextract.files.DownloadRoot
+import su.afk.kemonos.download.api.IDownloadFolderOpener
+import su.afk.kemonos.download.api.IDownloadStaging
+import su.afk.kemonos.browseextract.extract.toOptions
+import su.afk.kemonos.browseextract.extract.UnpackResult
+import su.afk.kemonos.browseextract.extract.Unpacker
+import su.afk.kemonos.pawchive.archive.ExtractOutcome
+import su.afk.kemonos.pawchive.archive.PawArchiveHandler
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Downloads made from the Download menu are unpacked the way the Unpack menu
+ * does it: same layout, and the creator's saved passwords are tried too.
+ */
+@Singleton
+class AppArchiveHandler @Inject constructor(
+    private val service: ExtractService,
+) : PawArchiveHandler {
+
+    override suspend fun handle(
+        archive: File,
+        texts: List<String>,
+        extraPasswords: List<String>,
+        deleteArchive: Boolean,
+    ): ExtractOutcome {
+        /** Every finished download comes through here, pictures included. */
+        if (Unpacker.typeOf(archive) == null) return ExtractOutcome.Skipped
+        val settings = service.settings.value
+        val result = service.unpack(
+            archive = archive,
+            options = settings.copy(deleteArchive = deleteArchive).toOptions(),
+            typed = extraPasswords,
+            postTexts = texts,
+        )
+        return when (result) {
+            is UnpackResult.Done -> ExtractOutcome.Extracted(result.written + result.skipped, result.password.isNotEmpty())
+            is UnpackResult.NeedsPassword -> ExtractOutcome.PasswordNeeded(result.tried)
+            is UnpackResult.Unsupported -> ExtractOutcome.Failed(result.reason)
+            is UnpackResult.Failed -> ExtractOutcome.Failed(result.reason)
+        }
+    }
+}
+
+/**
+ * Downloads are written into the app's own folder (Android/data/<package>/files/staging)
+ * while they run, never into Download, and moved to the save folder when done.
+ */
+@Singleton
+class AppDownloadStaging @Inject constructor(
+    @param:dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
+) : IDownloadStaging {
+    override fun root(): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "staging")
+
+    /**
+     * Queue files are transferred by the app itself, inside the queue's
+     * foreground worker. On Android 16 the system downloader runs under the
+     * app's job quota (20 minutes an hour, 75 files an hour), and on the S26 a
+     * queue stood still whenever the app left the screen.
+     */
+    override fun transfersInProcess(): Boolean = true
+}
+
+/**
+ * A tap on a finished download's folder in the progress list opens it in
+ * Browse, not in the system file manager: the files are in the save folder,
+ * which Browse shows.
+ */
+@Singleton
+class AppFolderOpener @Inject constructor(
+    private val root: DownloadRoot,
+) : IDownloadFolderOpener {
+
+    private val _requests = MutableSharedFlow<File>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Folders to show in Browse; the shell switches menus for each. */
+    val requests: SharedFlow<File> = _requests.asSharedFlow()
+
+    override fun openFolderOf(file: File): Boolean {
+        val layout = root.lastLayout ?: return false
+        val folder = (if (file.isDirectory) file else file.parentFile) ?: return false
+        if (layout.segmentsUnderRoot(folder) == null) return false
+        return _requests.tryEmit(folder)
+    }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class AppModule {
+    @Binds
+    abstract fun bindArchiveHandler(impl: AppArchiveHandler): PawArchiveHandler
+
+    @Binds
+    abstract fun bindDownloadStaging(impl: AppDownloadStaging): IDownloadStaging
+
+    @Binds
+    abstract fun bindFolderOpener(impl: AppFolderOpener): IDownloadFolderOpener
+}
