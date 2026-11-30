@@ -51,7 +51,12 @@ fun DebugCreatorsHost(creators: List<FavoriteArtist>) {
         if (creator == null) {
             saved.SaveableStateProvider(LIST_KEY) {
                 CreatorsScreen(
-                    state = CreatorsState(signedIn = true, creators = sortCreators(creators, sort), sort = sort),
+                    state = CreatorsState(
+                        signedIn = true,
+                        creators = sortCreators(creators, sort),
+                        sort = sort,
+                        kindChoices = su.afk.kemonos.pawchive.download.PawFileKind.choices(driveSupported = true),
+                    ),
                     onRefresh = {},
                     onOpenAccount = {},
                     onOpenCreator = { opened = it },

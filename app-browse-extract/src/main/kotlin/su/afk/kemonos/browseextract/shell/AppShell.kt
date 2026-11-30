@@ -194,6 +194,8 @@ private fun DownloadPane(pawShell: PawShell, control: DownloadControlViewModel, 
     val stopping by control.stopping.collectAsStateWithLifecycle()
     val hasAccess by control.hasAccess.collectAsStateWithLifecycle()
     val rootName by control.rootName.collectAsStateWithLifecycle()
+    val driveWaiting by control.driveWaiting.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         Surface(color = MaterialTheme.colorScheme.surface) {
             val tabs = PawShell.VISIBLE_TABS
@@ -211,6 +213,9 @@ private fun DownloadPane(pawShell: PawShell, control: DownloadControlViewModel, 
             }
         }
         if (!hasAccess) AccessBar(rootName = rootName, onGrant = onGrantAccess)
+        DriveWaitingBar(count = driveWaiting) {
+            context.startActivity(su.afk.kemonos.browseextract.drive.DriveAccountsActivity.intent(context, prompt = true))
+        }
         DownloadActivityBar(activity = activity, stopping = stopping, onStop = control::stopEverything)
         pawShell.Embedded(
             modifier = Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars),

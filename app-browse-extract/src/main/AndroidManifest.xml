@@ -42,6 +42,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Google accounts for Drive links that need a sign-in: the question and its settings. -->
+        <activity
+            android:name="su.afk.kemonos.browseextract.drive.DriveAccountsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Kemonos" />
+
         <!-- The wallpaper menu's live wallpaper. -->
         <service
             android:name="su.afk.kemonos.browseextract.wallpaper.AutoWallpaperService"

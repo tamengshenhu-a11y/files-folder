@@ -8,6 +8,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import su.afk.kemonos.download.api.ResolvedSource
+import su.afk.kemonos.download.api.SourceFailure
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -47,6 +49,9 @@ internal sealed interface TransferOutcome {
  *
  * @param waitTurn очередь к серверу ([su.afk.kemonos.utils.net.SourceRequestPacer]).
  * @param network можно ли качать прямо сейчас.
+ * @param resolve запрос за ссылкой перед каждой попыткой
+ * ([su.afk.kemonos.download.api.IDownloadSourceResolver]): у ссылок вида
+ * `gdrive://` он свой, со свежим токеном. Обычная ссылка качается как есть.
  */
 internal class InAppTransfer(
     private val client: OkHttpClient,
@@ -55,6 +60,9 @@ internal class InAppTransfer(
     private val network: suspend (wifiOnly: Boolean) -> NetworkState,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> Long = System::currentTimeMillis,
+    private val resolve: suspend (url: String, retry: Boolean) -> ResolvedSource = { url, _ ->
+        ResolvedSource.Http(url, rejectHtml = false)
+    },
 ) {
 
     /**
@@ -75,6 +83,9 @@ internal class InAppTransfer(
         var serverRetries = 0
         var brokenTries = 0
         var total = -1L
+        /** Токен уже обновляли после 401: второй 401 — отказ, а не повод крутиться. */
+        var tokenRenewed = false
+        var renewToken = false
 
         while (true) {
             awaitNetwork(wifiOnly, part, total, report)
@@ -84,8 +95,14 @@ internal class InAppTransfer(
             val have = if (part.isFile) part.length() else 0L
             report(TransferState(DownloadManager.STATUS_RUNNING, doneBytes = have, totalBytes = total))
 
+            val source = when (val resolved = resolve(url, renewToken)) {
+                is ResolvedSource.Refused -> return TransferOutcome.Failed(resolved.reason)
+                is ResolvedSource.Http -> resolved
+            }
+            renewToken = false
+
             val step = try {
-                fetch(url, part, have, total, report)
+                fetch(source, part, have, total, report)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: IOException) {
@@ -113,6 +130,11 @@ internal class InAppTransfer(
                     sleep(wait)
                 }
                 is Step.Refused -> return TransferOutcome.Failed(step.code)
+                is Step.TokenExpired -> {
+                    if (tokenRenewed) return TransferOutcome.Failed(HTTP_UNAUTHORIZED)
+                    tokenRenewed = true
+                    renewToken = true
+                }
                 is Step.Short, Step.Broken -> {
                     if (step is Step.Short) total = step.total
                     brokenTries++
@@ -138,17 +160,18 @@ internal class InAppTransfer(
 
     /** Один запрос: с начала или с [have]-го байта. */
     private suspend fun fetch(
-        url: String,
+        source: ResolvedSource.Http,
         part: File,
         have: Long,
         knownTotal: Long,
         report: (TransferState) -> Unit,
     ): Step {
         val request = Request.Builder()
-            .url(url)
+            .url(source.url)
             .header("User-Agent", userAgent)
             /** Без сжатия: иначе длина и докачка с середины считаются по сжатому. */
             .header("Accept-Encoding", "identity")
+            .apply { source.headers.forEach { (name, value) -> header(name, value) } }
             .apply { if (have > 0) header("Range", "bytes=$have-") }
             .build()
         val call = client.newCall(request)
@@ -156,6 +179,19 @@ internal class InAppTransfer(
         try {
             call.execute().use { response ->
                 val code = response.code
+                /** Перенаправили на страницу входа: файл открывается только своей учётной записью. */
+                if (response.request.url.host in source.signInHosts) return Step.Refused(SourceFailure.NEEDS_ACCOUNT)
+                if (code == HTTP_UNAUTHORIZED && source.headers.keys.any { it.equals("Authorization", ignoreCase = true) }) {
+                    return Step.TokenExpired
+                }
+                /**
+                 * Веб-страница вместо файла (вход, «лимит исчерпан»): под именем
+                 * файла её не сохраняем. Настоящий HTML-файл приходит вложением
+                 * (`Content-Disposition: attachment`) — его качаем.
+                 */
+                if (source.rejectHtml && (code == 200 || code == 206) && response.isHtml() && !response.isAttachment()) {
+                    return Step.Refused(SourceFailure.NOT_A_FILE)
+                }
                 val append = when {
                     code == 206 && have > 0 -> {
                         val range = parseContentRange(response.header("Content-Range"))
@@ -226,6 +262,12 @@ internal class InAppTransfer(
 
     private fun partLength(part: File): Long = if (part.isFile) part.length() else 0L
 
+    private fun okhttp3.Response.isHtml(): Boolean =
+        header("Content-Type")?.substringBefore(';')?.trim()?.equals("text/html", ignoreCase = true) == true
+
+    private fun okhttp3.Response.isAttachment(): Boolean =
+        header("Content-Disposition")?.trim()?.startsWith("attachment", ignoreCase = true) == true
+
     private fun isNoSpace(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.any { e ->
             val text = e.message.orEmpty()
@@ -240,9 +282,13 @@ internal class InAppTransfer(
         data class Busy(val code: Int, val retryAfterMs: Long?) : Step
         data class Refused(val code: Int) : Step
         data object Broken : Step
+        /** 401 на запрос с токеном: токен истёк, нужен новый ([resolve] с retry). */
+        data object TokenExpired : Step
     }
 
     internal companion object {
+        const val HTTP_UNAUTHORIZED = 401
+
         /** Сервер занят или просит подождать: повторить позже, а не бросить. */
         val BUSY_CODES = setOf(429, 500, 502, 503, 504)
         const val MAX_SERVER_RETRIES = 5

@@ -87,6 +87,15 @@
     <string name="paw_kind_zip">ZIP</string>
     <string name="paw_kind_rar">RAR</string>
     <string name="paw_kind_7z">7z</string>
+    <string name="paw_kind_drive">Google ドライブのリンク先</string>
+    <string name="paw_kind_drive_note">投稿本文にある Google ドライブのリンク先です。フォルダなら中身を種類に関係なくすべて落とします。</string>
+    <string name="paw_settings_drive_accounts">Google ドライブのアカウント</string>
+    <string name="paw_settings_drive_accounts_hint">ログインが必要な Google ドライブのリンクに使うアカウントを、クリエイターごとに決めます。</string>
+    <string name="paw_settings_drive_accounts_open">開く</string>
+    <string name="paw_drive_channel">Google ドライブのアカウント確認</string>
+    <string name="paw_drive_waiting_title">Google アカウントの確認が必要です</string>
+    <string name="paw_drive_waiting_text">ログインしないと開けない Google ドライブのリンクが %1$d 件あります。タップしてアカウントを選んでください。</string>
+    <string name="paw_download_notif_drive">Google ドライブのリンクを確認しています…</string>
 
     <string name="paw_unavailable_title">このアプリにはない機能です</string>
     <string name="paw_unavailable_body">このアプリでできるのは、Pawchive へのログイン、お気に入りの作者の表示、そのファイルのダウンロードです。</string>
@@ -153,6 +162,11 @@
     <string name="downloads_reason_error_code">エラー %1$d</string>
     <string name="downloads_reason_not_found">見つかりません (404)。自動ではやり直しません。</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
+    <string name="downloads_reason_not_a_file">ファイルの代わりにウェブページが返りました(Google ドライブなら、ダウンロードの上限に達しているかもしれません)。時間をおいてやり直してください。</string>
+    <string name="downloads_reason_needs_account">Google アカウントでログインしないと開けないファイルです。</string>
+    <string name="downloads_reason_account_confirm">アプリで Google アカウントを確認してから、やり直してください。</string>
+    <string name="downloads_reason_account_unavailable">このビルドまたはこの端末では Google のログインを使えません。</string>
+    <string name="downloads_reason_unauthorized">アカウントが受け付けられませんでした (401)。</string>
     <string name="downloads_reason_queued_for_wifi">Wi-Fi を待っています</string>
     <string name="downloads_reason_waiting_for_network">ネットワークを待っています</string>
     <string name="downloads_reason_waiting_to_retry">やり直しを待っています</string>

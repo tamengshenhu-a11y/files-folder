@@ -88,6 +88,7 @@ internal fun PostsScreen(
         FileTypeDialog(
             title = stringResource(R.string.paw_download_title_selected, state.selected.size),
             initial = state.defaultKinds,
+            choices = state.kindChoices,
             onConfirm = { kinds ->
                 onDownloadSelected(kinds)
                 pendingBatch = false
@@ -100,6 +101,7 @@ internal fun PostsScreen(
         FileTypeDialog(
             title = stringResource(R.string.paw_download_title_post),
             initial = state.defaultKinds,
+            choices = state.kindChoices,
             onConfirm = { kinds ->
                 onDownloadPost(post, kinds)
                 pending = null

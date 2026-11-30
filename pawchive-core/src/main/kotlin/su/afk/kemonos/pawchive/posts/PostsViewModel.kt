@@ -40,6 +40,8 @@ data class PostsState(
     val message: String? = null,
     val thumb: ThumbSize = ThumbSize.SMALL,
     val defaultKinds: Set<PawFileKind> = PawFileKind.ALL,
+    /** Что предложить в выборе типов: Drive — только в сборке, которая его качает. */
+    val kindChoices: List<PawFileKind> = PawFileKind.choices(driveSupported = false),
     /** Режим выбора: касание отмечает пост, а не открывает его. */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
@@ -57,6 +59,7 @@ class PostsViewModel @AssistedInject constructor(
     private val handoff: PawPostHandoff,
     private val settings: PawSettingsStore,
     private val ledger: su.afk.kemonos.pawchive.download.PawFileLedger,
+    drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -64,7 +67,9 @@ class PostsViewModel @AssistedInject constructor(
         fun create(dest: PawDestination.Posts): PostsViewModel
     }
 
-    private val _state = MutableStateFlow(PostsState(creatorName = dest.creatorName))
+    private val _state = MutableStateFlow(
+        PostsState(creatorName = dest.creatorName, kindChoices = PawFileKind.choices(drive.supported)),
+    )
     val state: StateFlow<PostsState> = _state.asStateFlow()
 
     private val gate = Mutex()

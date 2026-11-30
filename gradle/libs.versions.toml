@@ -55,6 +55,7 @@ material3AdaptiveNav3 = "1.3.0"
 
 # --- Play Services
 playServicesCast = "22.3.1"
+playServicesAuth = "21.1.1"
 appmetrica = "8.6.0"
 
 # --- Translate
@@ -163,6 +164,8 @@ multiplatform-markdown-renderer-m3 = { module = "com.mikepenz:multiplatform-mark
 
 # --- Play services
 play-services-cast = { module = "com.google.android.gms:play-services-cast", version.ref = "playServicesCast" }
+# Pawchive Folder: Google account for Drive links that need a sign-in (AuthorizationClient, drive.readonly).
+play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "playServicesAuth" }
 
 # --- Tests
 junit = { module = "junit:junit", version.ref = "junit4" }

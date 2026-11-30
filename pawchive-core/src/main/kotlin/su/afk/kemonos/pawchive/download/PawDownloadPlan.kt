@@ -20,6 +20,8 @@ data class PlannedDownload(
     val postPublished: String?,
     val postIndex: Int?,
     val fileIndex: Int,
+    /** Готовое имя (путь внутри папки поста) вместо сборки по схеме: так ложатся файлы Google Drive. */
+    val overrideName: String? = null,
 )
 
 /**

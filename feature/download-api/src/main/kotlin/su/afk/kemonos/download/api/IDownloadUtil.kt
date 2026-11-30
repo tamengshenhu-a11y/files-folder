@@ -98,6 +98,9 @@ interface IDownloadUtil {
      * качает оно само, в этом процессе: системный загрузчик в фоне держит
      * квота заданий. Иначе — системный, как [enqueueSystemDownload].
      *
+     * @param overrideName готовое имя вместо сборки по схеме; может быть путём
+     * внутри папки поста (`папка/вложенная/имя.ext`) — так ложится содержимое
+     * папки Google Drive.
      * @return номер загрузки — его понимают те же списки и [IDownloadRows].
      */
     suspend fun enqueueQueueDownload(
@@ -110,7 +113,14 @@ interface IDownloadUtil {
         postIndex: Int? = null,
         postPublished: String? = null,
         fileIndex: Int = 1,
-    ): Long = enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex)
+        overrideName: String? = null,
+    ): Long = enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+
+    /**
+     * Ссылки этого вида качает только загрузчик приложения
+     * ([IDownloadSourceResolver]): в этой сборке их можно ставить.
+     */
+    fun canFetchInApp(url: String): Boolean = false
 
     /**
      * Продолжает загрузки [enqueueQueueDownload], которые оборвала смерть

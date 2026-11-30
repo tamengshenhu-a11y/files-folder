@@ -71,6 +71,8 @@ internal class DownloadUtil @Inject constructor(
     private val feeder: dagger.Lazy<DownloadFeeder>,
     /** Загрузки очередей, которые качает само приложение ([enqueueQueueDownload]). */
     private val inApp: InAppDownloader,
+    /** Ссылки вида `gdrive://`: их качает только [inApp]. */
+    private val sources: java.util.Optional<su.afk.kemonos.download.api.IDownloadSourceResolver>,
 ) : IDownloadUtil {
 
     /**
@@ -283,6 +285,14 @@ internal class DownloadUtil @Inject constructor(
         fileIndex: Int,
         overrideName: String?,
     ): Long {
+        /**
+         * `gdrive://` и подобные системный загрузчик не поймёт: их качает
+         * загрузчик приложения — и при перезапуске из списка, и из очереди ожидания.
+         */
+        if (sources.orElse(null)?.handles(url) == true) {
+            return enqueueInApp(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+                ?: error("this build cannot fetch $url")
+        }
         val settings = uiSetting.prefs.first()
 
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -369,6 +379,10 @@ internal class DownloadUtil @Inject constructor(
         return id
     }
 
+    override fun canFetchInApp(url: String): Boolean =
+        staging.orElse(null)?.transfersInProcess() == true &&
+            (sources.orElse(null)?.handles(url) == true || url.startsWith("http"))
+
     override suspend fun enqueueQueueDownload(
         url: String,
         fileName: String?,
@@ -379,11 +393,26 @@ internal class DownloadUtil @Inject constructor(
         postIndex: Int?,
         postPublished: String?,
         fileIndex: Int,
-    ): Long {
-        val stagingRoot = staging.orElse(null)?.takeIf { it.transfersInProcess() }?.root()
-            ?: return enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex)
+        overrideName: String?,
+    ): Long = enqueueInApp(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+        ?: enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+
+    /** Своим загрузчиком во временную папку; null — эта сборка сама не качает. */
+    private suspend fun enqueueInApp(
+        url: String,
+        fileName: String?,
+        service: String?,
+        creatorName: String?,
+        postId: String?,
+        postTitle: String?,
+        postIndex: Int?,
+        postPublished: String?,
+        fileIndex: Int,
+        overrideName: String?,
+    ): Long? {
+        val stagingRoot = staging.orElse(null)?.takeIf { it.transfersInProcess() }?.root() ?: return null
         val settings = uiSetting.prefs.first()
-        val resolvedFileName = DownloadFileName.build(
+        val resolvedFileName = overrideName?.takeIf { it.isNotBlank() } ?: DownloadFileName.build(
             postIndex = postIndex,
             published = postPublished,
             title = postTitle,
@@ -625,10 +654,23 @@ private fun guessFileNameFromUrl(url: String): String {
     return u.lastPathSegment ?: "download"
 }
 
-/** Windows-несовместимые и bad символы */
-private fun String.sanitizeFileName(): String =
-    replace(Regex("""[\\/:*?"<>|]"""), "_")
-        .replace("\n", " ")
-        .replace("\r", " ")
-        .trim()
-        .take(120)
+/**
+ * Windows-несовместимые и bad символы.
+ *
+ * Имя может быть путём внутри папки поста (`папка/вложенная/имя.ext` —
+ * содержимое папки Google Drive): каждое звено чистится отдельно, пустые
+ * и «.»/«..» выпадают, так что за папку поста путь не выйдет.
+ */
+internal fun String.sanitizeFileName(): String =
+    split('/')
+        .map { part ->
+            part.replace(Regex("""[\\:*?"<>|]"""), "_")
+                .replace("\n", " ")
+                .replace("\r", " ")
+                .trim()
+                .trim('.')
+                .trim()
+                .take(120)
+        }
+        .filter { it.isNotEmpty() }
+        .joinToString("/")

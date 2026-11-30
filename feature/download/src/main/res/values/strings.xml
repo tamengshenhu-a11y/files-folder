@@ -29,6 +29,11 @@
     <string name="downloads_reason_error_code">Error %1$d</string>
     <string name="downloads_reason_not_found">Not found (404). This file will not be retried on its own.</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
+    <string name="downloads_reason_not_a_file">The server sent a web page instead of the file (for Google Drive: the download limit may be used up). Try again later.</string>
+    <string name="downloads_reason_needs_account">Only a signed-in Google account can open this file.</string>
+    <string name="downloads_reason_account_confirm">Confirm the Google account in the app, then restart.</string>
+    <string name="downloads_reason_account_unavailable">Google sign-in is not available in this build or on this device.</string>
+    <string name="downloads_reason_unauthorized">The account was refused (401).</string>
     <string name="downloads_reason_queued_for_wifi">Queued for Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Waiting for network</string>
     <string name="downloads_reason_waiting_to_retry">Waiting to retry</string>

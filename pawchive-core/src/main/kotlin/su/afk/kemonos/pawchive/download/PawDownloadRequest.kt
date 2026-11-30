@@ -21,12 +21,21 @@ data class PawDownloadRequest(
     val runToken: Int = 0,
     /** Выбранные вручную посты (PawPostHandoff.saveMany). Тогда [postId] пуст. */
     val batchPath: String? = null,
+    /**
+     * Ссылки Drive, по которым человек решил, какой учётной записью их качать
+     * ([su.afk.kemonos.pawchive.drive.PawDriveDownloads.saveRetry]). Тогда очередь
+     * качает только их, без постов.
+     */
+    val drivePath: String? = null,
 ) {
     fun uniqueName(): String = listOf(
         "paw",
         service,
         creatorId,
-        postId ?: batchPath?.let { "batch-" + it.hashCode().toUInt().toString(16) } ?: "all",
+        postId
+            ?: batchPath?.let { "batch-" + it.hashCode().toUInt().toString(16) }
+            ?: drivePath?.let { "drive-" + it.hashCode().toUInt().toString(16) }
+            ?: "all",
         kinds.map { it.name }.sorted().joinToString("-"),
     ).joinToString(":")
 
@@ -42,6 +51,7 @@ data class PawDownloadRequest(
         .putString(KEY_SNAPSHOT, snapshotPath.orEmpty())
         .putInt(KEY_RUN_TOKEN, runToken)
         .putString(KEY_BATCH, batchPath.orEmpty())
+        .putString(KEY_DRIVE, drivePath.orEmpty())
         .build()
 
     companion object {
@@ -53,6 +63,7 @@ data class PawDownloadRequest(
         private const val KEY_SNAPSHOT = "snapshot"
         private const val KEY_RUN_TOKEN = "runToken"
         private const val KEY_BATCH = "batch"
+        private const val KEY_DRIVE = "drive"
 
         private val JSON = Json { ignoreUnknownKeys = true }
 
@@ -80,6 +91,7 @@ data class PawDownloadRequest(
                 snapshotPath = data.getString(KEY_SNAPSHOT)?.takeIf { it.isNotBlank() },
                 runToken = data.getInt(KEY_RUN_TOKEN, 0),
                 batchPath = data.getString(KEY_BATCH)?.takeIf { it.isNotBlank() },
+                drivePath = data.getString(KEY_DRIVE)?.takeIf { it.isNotBlank() },
             )
         }
     }

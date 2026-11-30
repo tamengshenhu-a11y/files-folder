@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import su.afk.kemonos.download.api.IDownloadSourceResolver
+import su.afk.kemonos.download.api.ResolvedSource
 import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
 import su.afk.kemonos.download.receiver.DownloadCompletionHandler
 import su.afk.kemonos.download.util.LoaderRow
@@ -45,6 +47,8 @@ internal class InAppDownloader @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val dispatchers: DispatcherProvider,
     private val completion: dagger.Lazy<DownloadCompletionHandler>,
+    /** Ссылки вида `gdrive://`: запрос за ними решается перед каждой попыткой. */
+    private val sources: java.util.Optional<IDownloadSourceResolver>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val rows = ConcurrentHashMap<Long, InAppRow>()
@@ -67,11 +71,16 @@ internal class InAppDownloader @Inject constructor(
     }
 
     private val transfer by lazy {
+        val resolver = sources.orElse(null)
         InAppTransfer(
             client = client,
             userAgent = SourcePolitePolicy.userAgent(SourcePolitePolicy.APP_VERSION, SourcePolitePolicy.CONTACT),
             waitTurn = { SourceRequestPacer.awaitTurn() },
             network = ::networkState,
+            resolve = { url, retry ->
+                if (resolver != null && resolver.handles(url)) resolver.resolve(url, retry)
+                else ResolvedSource.Http(url, rejectHtml = false)
+            },
         )
     }
 

@@ -107,4 +107,12 @@ abstract class AppModule {
 
     @Binds
     abstract fun bindFolderOpener(impl: AppFolderOpener): IDownloadFolderOpener
+
+    /** Google account tokens for Drive links that open only after a sign-in. */
+    @Binds
+    abstract fun bindDriveTokens(impl: su.afk.kemonos.browseextract.drive.GoogleDriveTokens): su.afk.kemonos.pawchive.drive.DriveTokenSource
+
+    /** The Google accounts screen, opened from the Pawchive settings and the notification. */
+    @Binds
+    abstract fun bindDriveAccountsScreen(impl: su.afk.kemonos.browseextract.drive.AppDriveAccountsScreen): su.afk.kemonos.pawchive.drive.PawDriveAccountsScreen
 }

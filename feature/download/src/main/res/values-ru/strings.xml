@@ -29,6 +29,11 @@
     <string name="downloads_reason_error_code">Ошибка %1$d</string>
     <string name="downloads_reason_not_found">Не найден (404). Сам этот файл больше не повторяется.</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
+    <string name="downloads_reason_not_a_file">Вместо файла пришла веб-страница (у Google Drive — возможно, исчерпан лимит скачиваний). Повторите позже.</string>
+    <string name="downloads_reason_needs_account">Файл открывается только после входа в учётную запись Google.</string>
+    <string name="downloads_reason_account_confirm">Подтвердите учётную запись Google в приложении и перезапустите.</string>
+    <string name="downloads_reason_account_unavailable">Вход в Google в этой сборке или на этом устройстве недоступен.</string>
+    <string name="downloads_reason_unauthorized">Учётную запись не пустили (401).</string>
     <string name="downloads_reason_queued_for_wifi">Ожидает Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Ожидание сети</string>
     <string name="downloads_reason_waiting_to_retry">Ожидание повтора</string>

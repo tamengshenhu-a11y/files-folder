@@ -14,10 +14,20 @@ enum class PawFileKind {
     GIF,
     ZIP,
     RAR,
-    SEVEN_Z;
+    SEVEN_Z,
+
+    /**
+     * Не тип файла, а откуда: ссылки Google Drive в тексте поста. Файлы по
+     * ним берутся все, какого бы типа ни были ([classify] его не возвращает).
+     */
+    DRIVE;
 
     companion object {
         val ALL: Set<PawFileKind> = PawFileKind.entries.toSet()
+
+        /** Что показать в выборе: Drive — только там, где его умеют качать. */
+        fun choices(driveSupported: Boolean): List<PawFileKind> =
+            if (driveSupported) entries else entries.filter { it != DRIVE }
 
         fun classify(fileName: String?, url: String): PawFileKind? {
             val extension = (fileName?.extensionOrNull() ?: url.extensionOrNull())
@@ -42,3 +52,7 @@ enum class PawFileKind {
             setOf("mp4", "m4v", "mov", "webm", "avi", "wmv", "flv", "mpeg", "mpg", "3gp", "mkv")
     }
 }
+
+/** Архив: для распаковки ему нужен текст поста (пароль). */
+fun PawFileKind.isArchive(): Boolean =
+    this == PawFileKind.ZIP || this == PawFileKind.RAR || this == PawFileKind.SEVEN_Z

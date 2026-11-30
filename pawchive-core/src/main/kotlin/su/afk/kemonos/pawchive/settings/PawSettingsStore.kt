@@ -40,7 +40,7 @@ data class PawLocalPrefs(
 class PawSettingsStore @Inject constructor(
     @param:ApplicationContext context: Context,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also(::addDriveToFullDefaults)
     private val _local = MutableStateFlow(read())
     val local: StateFlow<PawLocalPrefs> = _local.asStateFlow()
 
@@ -91,6 +91,21 @@ class PawSettingsStore @Inject constructor(
         _local.value = read()
     }
 
+    /**
+     * Ссылки Google Drive появились позже типов. Кто оставил отмеченным всё,
+     * хотел «всё» — получает и Drive; выбравшим часть типов ничего не добавляем.
+     */
+    private fun addDriveToFullDefaults(prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean(KEY_DRIVE_ADDED, false)) return
+        val stored = prefs.getString(KEY_KINDS, null)?.split(',')?.toSet()
+        val editor = prefs.edit().putBoolean(KEY_DRIVE_ADDED, true)
+        val before = PawFileKind.entries.filter { it != PawFileKind.DRIVE }.map { it.name }.toSet()
+        if (stored != null && stored.containsAll(before)) {
+            editor.putString(KEY_KINDS, (stored + PawFileKind.DRIVE.name).joinToString(","))
+        }
+        editor.commit()
+    }
+
     private companion object {
         const val PREFS = "paw_settings"
         const val KEY_THUMB = "thumb"
@@ -99,5 +114,6 @@ class PawSettingsStore @Inject constructor(
         const val KEY_DELETE_ARCHIVE = "delete_archive"
         const val KEY_MOVE_OFFERED = "move_offered"
         const val KEY_STORAGE_ROOT = "place_at_storage_root"
+        const val KEY_DRIVE_ADDED = "kinds_drive_added"
     }
 }

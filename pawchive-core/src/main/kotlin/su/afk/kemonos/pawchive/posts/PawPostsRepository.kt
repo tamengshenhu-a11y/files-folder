@@ -9,6 +9,7 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 import su.afk.kemonos.domain.models.PostDomain
 import su.afk.kemonos.network.auth.AuthCookie
+import su.afk.kemonos.network.textInterceptor.HeaderText
 import su.afk.kemonos.network.dto.PostUnifiedDto
 import su.afk.kemonos.network.dto.PostUnifiedDto.Companion.toDomain
 import su.afk.kemonos.utils.DispatcherProvider
@@ -33,6 +34,26 @@ internal interface PawPostsApi {
         @Path("id") id: String,
         @Path("postId") postId: String,
     ): Response<List<PawCommentDto>>
+
+    /** Пост целиком: в ленте у текста только первые полсотни знаков. */
+    @AuthCookie
+    @HeaderText
+    @GET("v1/{service}/user/{id}/post/{postId}")
+    suspend fun post(
+        @Path("service") service: String,
+        @Path("id") id: String,
+        @Path("postId") postId: String,
+    ): Response<PostUnifiedDto>
+
+    /** Посты автора, в тексте которых есть [query] (поиск по подстроке). */
+    @AuthCookie
+    @GET("v1/{service}/user/{id}")
+    suspend fun search(
+        @Path("service") service: String,
+        @Path("id") id: String,
+        @Query("q") query: String,
+        @Query("o") offset: Int? = null,
+    ): Response<List<PostUnifiedDto>>
 }
 
 internal data class PawCommentDto(
@@ -152,6 +173,58 @@ class PawPostsRepository @Inject constructor(
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
                     .ifBlank { null }
+            }.getOrNull()
+        }
+
+    /**
+     * Полный текст поста — в нём ссылки Google Drive. Лента отдаёт только начало.
+     *
+     * @return null — пост не получить (ошибка, 404): ссылок из него тогда нет.
+     */
+    suspend fun postContent(service: String, creatorId: String, postId: String): String? =
+        withContext(dispatchers.io) {
+            runCatching {
+                var response = api.post(service, creatorId, postId)
+                val wait = httpBackoffMs(response.code(), response.headers()["Retry-After"])
+                if (wait != null) {
+                    delay(wait)
+                    response = api.post(service, creatorId, postId)
+                }
+                if (!response.isSuccessful) return@runCatching null
+                response.body()?.content.orEmpty()
+            }.getOrNull()
+        }
+
+    /**
+     * Номера постов автора, в тексте которых есть [query].
+     *
+     * Поиск по подстроке: по `google.com` находятся ссылки и на drive, и на
+     * docs, и на drive.usercontent — за несколько запросов на всю ленту вместо
+     * запроса на каждый пост.
+     *
+     * @return null — поиск не удался.
+     */
+    suspend fun postIdsContaining(service: String, creatorId: String, query: String): Set<String>? =
+        withContext(dispatchers.io) {
+            runCatching {
+                val ids = LinkedHashSet<String>()
+                var offset = 0
+                var pageIndex = 0
+                while (pageIndex < MAX_PAGES) {
+                    var response = api.search(service, creatorId, query, offset.takeIf { it > 0 })
+                    val wait = httpBackoffMs(response.code(), response.headers()["Retry-After"])
+                    if (wait != null) {
+                        delay(wait)
+                        response = api.search(service, creatorId, query, offset.takeIf { it > 0 })
+                    }
+                    if (!response.isSuccessful) return@runCatching null
+                    val chunk = response.body().orEmpty()
+                    chunk.forEach { ids += it.id }
+                    if (chunk.size < PAGE_SIZE) break
+                    offset += PAGE_SIZE
+                    pageIndex++
+                }
+                ids
             }.getOrNull()
         }
 

@@ -29,6 +29,10 @@ data class PawSettingsState(
     val rootFolder: String = PawSite.DOWNLOAD_ROOT,
     val addServiceName: Boolean = false,
     val kinds: Set<PawFileKind> = PawFileKind.ALL,
+    /** Типы в настройке «по умолчанию»: Drive — только в сборке, которая его качает. */
+    val kindChoices: List<PawFileKind> = PawFileKind.choices(driveSupported = false),
+    /** У сборки есть свой экран учётных записей Google для ссылок Drive. */
+    val driveAccounts: Boolean = false,
     val thumb: ThumbSize = ThumbSize.SMALL,
     val cacheMb: Int = 300,
     val message: String? = null,
@@ -48,9 +52,20 @@ class PawSettingsViewModel @Inject constructor(
     private val posts: PawPostsRepository,
     private val navigationManager: NavigationManager,
     private val ledger: su.afk.kemonos.pawchive.download.PawFileLedger,
+    drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
+    private val driveScreen: java.util.Optional<su.afk.kemonos.pawchive.drive.PawDriveAccountsScreen>,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(PawSettingsState())
+    private val _state = MutableStateFlow(
+        PawSettingsState(
+            kindChoices = PawFileKind.choices(drive.supported),
+            driveAccounts = drive.supported && driveScreen.isPresent,
+        ),
+    )
+
+    /** Экран учётных записей Google; null — в сборке его нет. */
+    fun driveAccountsIntent(context: android.content.Context): android.content.Intent? =
+        driveScreen.orElse(null)?.intent(context, prompt = false)
     val state: StateFlow<PawSettingsState> = _state.asStateFlow()
 
     init {

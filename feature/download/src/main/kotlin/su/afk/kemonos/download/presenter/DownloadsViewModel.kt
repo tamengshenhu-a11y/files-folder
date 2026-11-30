@@ -58,6 +58,7 @@ internal class DownloadsViewModel @Inject constructor(
     private val bulkCancellers: Set<@JvmSuppressWildcards IBulkDownloadCanceller>,
     private val relocation: java.util.Optional<IDownloadRelocation>,
     private val folderOpener: java.util.Optional<IDownloadFolderOpener>,
+    private val sources: java.util.Optional<su.afk.kemonos.download.api.IDownloadSourceResolver>,
 ) : BaseViewModel<DownloadsState.State, DownloadsState.Event, UiEffect>(savedStateHandle) {
     private val refreshMutex = Mutex()
     private val speedMap = mutableMapOf<Long, SpeedPoint>()
@@ -340,6 +341,7 @@ internal class DownloadsViewModel @Inject constructor(
         val nowMs = System.currentTimeMillis()
 
         val moves = relocation.orElse(null)
+        val resolver = sources.orElse(null)
         val uiItems = tracked.map { item ->
             val snapshot = lastSnapshots[item.downloadId]
             val speed = calcSpeed(item.downloadId, snapshot, nowMs)
@@ -348,6 +350,11 @@ internal class DownloadsViewModel @Inject constructor(
                 snapshot = snapshot,
                 speedBytesPerSec = speed,
             ).let { ui -> if (moves == null) ui else relocate(ui, moves) }
+                .let { ui ->
+                    /** `gdrive://…` человеку ничего не скажет: показываем и копируем адрес страницы файла. */
+                    val web = ui.remoteUri?.takeIf { resolver?.handles(it) == true }?.let { resolver?.webUrl(it) }
+                    if (web == null) ui else ui.copy(remoteUri = web)
+                }
         }
 
         persistFailedItems(uiItems = uiItems, seenAtMs = nowMs)

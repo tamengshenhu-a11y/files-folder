@@ -26,6 +26,15 @@ object FileIdentity {
         val raw = urlOrPath?.trim().orEmpty()
         if (raw.isEmpty()) return null
         val withoutQuery = raw.substringBefore('#').substringBefore('?')
+        /**
+         * Файл Google Drive — по его id: `gdrive://file/<id>` и `gdrive://doc/<тип>/<id>`.
+         * Регистр не трогаем: в id Drive он значим. Учётная запись в `?acct=`
+         * не важна — тот же файл через другую запись всё тот же файл.
+         */
+        if (withoutQuery.startsWith(su.afk.kemonos.pawchive.drive.DriveUri.SCHEME)) {
+            val path = withoutQuery.removePrefix(su.afk.kemonos.pawchive.drive.DriveUri.SCHEME).trim('/')
+            return if (path.isEmpty()) null else "g:$path"
+        }
         val path = withoutQuery.substringAfter("://", withoutQuery).let { rest ->
             if (withoutQuery.contains("://")) "/" + rest.substringAfter('/', "") else rest
         }

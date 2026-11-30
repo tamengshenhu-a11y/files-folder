@@ -79,6 +79,7 @@ internal fun CreatorsScreen(
         FileTypeDialog(
             title = stringResource(R.string.paw_download_title_creator),
             initial = state.defaultKinds,
+            choices = state.kindChoices,
             onConfirm = { kinds ->
                 onDownloadCreator(creator, kinds)
                 pending = null

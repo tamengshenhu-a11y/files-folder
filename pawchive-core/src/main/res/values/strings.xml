@@ -82,6 +82,15 @@
     <string name="paw_kind_zip">ZIP</string>
     <string name="paw_kind_rar">RAR</string>
     <string name="paw_kind_7z">7z</string>
+    <string name="paw_kind_drive">Google Drive links</string>
+    <string name="paw_kind_drive_note">Files the post text links to on Google Drive. Everything in a linked folder is taken, whatever its type.</string>
+    <string name="paw_settings_drive_accounts">Google accounts for Drive</string>
+    <string name="paw_settings_drive_accounts_hint">Which Google account opens Drive links that need a sign-in, set per creator.</string>
+    <string name="paw_settings_drive_accounts_open">Open</string>
+    <string name="paw_drive_channel">Google accounts for Drive</string>
+    <string name="paw_drive_waiting_title">A Google account is needed</string>
+    <string name="paw_drive_waiting_text">%1$d Google Drive links open only with a Google account. Tap to choose one.</string>
+    <string name="paw_download_notif_drive">Looking at Google Drive links…</string>
 
     <string name="paw_unavailable_title">Not part of this build</string>
     <string name="paw_unavailable_body">This build only signs in to Pawchive, lists favorite creators, and downloads their files.</string>

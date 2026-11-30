@@ -46,7 +46,13 @@ class DownloadControlViewModel @Inject constructor(
     private val sweeper: PawSweeper,
     private val root: DownloadRoot,
     opener: su.afk.kemonos.browseextract.di.AppFolderOpener,
+    drivePending: su.afk.kemonos.pawchive.drive.DrivePendingStore,
 ) : ViewModel() {
+
+    /** Drive links waiting for a Google account: shown as a bar that opens the question. */
+    val driveWaiting: StateFlow<Int> = drivePending.items
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     /** Folders tapped in the progress list, to be shown in Browse. */
     val folderRequests = opener.requests
@@ -192,5 +198,28 @@ fun DownloadActivityBar(activity: PawDownloadActivity, stopping: Boolean, onStop
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("続ける") } },
         )
+    }
+}
+
+/** Drive links that open only with a Google account wait for the person's answer. */
+@Composable
+fun DriveWaitingBar(count: Int, onOpen: () -> Unit) {
+    if (count <= 0) return
+    Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Google アカウントが必要なドライブのリンクが $count 件あります。",
+                style = MaterialTheme.typography.bodySmall.merge(Numeric),
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            TextButton(
+                onClick = onOpen,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onTertiaryContainer),
+            ) { Text("確認する") }
+        }
     }
 }

@@ -1,0 +1,173 @@
+package su.afk.kemonos.browseextract.drive
+
+import android.accounts.Account
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Task
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import su.afk.kemonos.pawchive.drive.DriveToken
+import su.afk.kemonos.pawchive.drive.DriveTokenSource
+import java.security.MessageDigest
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** What asking Google for access to an account's Drive gave. */
+sealed interface DriveAuthorization {
+    data class Granted(val token: String) : DriveAuthorization
+
+    /** Google wants the person to confirm on screen first: launch [intent]. */
+    data class NeedsScreen(val intent: PendingIntent) : DriveAuthorization
+
+    data class Failed(val problem: DriveAuthProblem, val detail: String) : DriveAuthorization
+}
+
+enum class DriveAuthProblem {
+    /** The app is not registered with Google for this package and signing key. */
+    NOT_REGISTERED,
+
+    /** No (usable) Google Play services on this device. */
+    NO_PLAY_SERVICES,
+
+    /** The person closed Google's screen. */
+    CANCELLED,
+
+    /** Google Play services has no such account on this device (removed from the phone's settings). */
+    ACCOUNT_NOT_ON_DEVICE,
+
+    OTHER,
+}
+
+/**
+ * Drive access tokens for the Google accounts on this device, through Google
+ * Play services (AuthorizationClient, read-only Drive scope).
+ *
+ * No password ever passes through the app: the person picks an account and
+ * confirms on Google's own screen once; after that Play services hands out
+ * tokens in the background, also to the download queue.
+ *
+ * Google only answers apps registered for their package name and signing
+ * key (an Android OAuth client in a Google Cloud project, with the Drive API
+ * enabled). Until that is done every request fails with [DriveAuthProblem.NOT_REGISTERED],
+ * and only public Drive links are downloaded.
+ */
+@Singleton
+class GoogleDriveTokens @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+) : DriveTokenSource {
+
+    private fun request(email: String): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_READONLY)))
+            .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
+            .build()
+
+    /** Without a screen: what the queue uses. */
+    override suspend fun token(account: String): DriveToken = when (val result = authorize(account)) {
+        is DriveAuthorization.Granted -> DriveToken.Ready(result.token)
+        is DriveAuthorization.NeedsScreen -> DriveToken.NeedsConfirm
+        is DriveAuthorization.Failed ->
+            if (result.problem == DriveAuthProblem.ACCOUNT_NOT_ON_DEVICE) DriveToken.NotOnDevice
+            else DriveToken.Unavailable(result.problem.name + ": " + result.detail)
+    }
+
+    override suspend fun invalidate(token: String) {
+        withContext(Dispatchers.IO) { runCatching { GoogleAuthUtil.clearToken(context, token) } }
+    }
+
+    suspend fun authorize(email: String): DriveAuthorization {
+        if (!playServicesReady()) return DriveAuthorization.Failed(DriveAuthProblem.NO_PLAY_SERVICES, "Google Play services")
+        return try {
+            val result = Identity.getAuthorizationClient(context).authorize(request(email)).await()
+            interpret(result)
+        } catch (error: ApiException) {
+            failure(error)
+        } catch (error: Exception) {
+            DriveAuthorization.Failed(DriveAuthProblem.OTHER, error.javaClass.simpleName + ": " + error.message.orEmpty())
+        }
+    }
+
+    /** After Google's own screen came back. */
+    fun fromScreen(data: Intent?): DriveAuthorization = try {
+        interpret(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data))
+    } catch (error: ApiException) {
+        failure(error)
+    }
+
+    private fun interpret(result: AuthorizationResult): DriveAuthorization {
+        val token = result.accessToken
+        val screen = result.pendingIntent
+        return when {
+            result.hasResolution() && screen != null -> DriveAuthorization.NeedsScreen(screen)
+            token != null -> DriveAuthorization.Granted(token)
+            else -> DriveAuthorization.Failed(DriveAuthProblem.OTHER, "no token")
+        }
+    }
+
+    private fun failure(error: ApiException): DriveAuthorization.Failed {
+        val problem = when {
+            error.statusCode == CommonStatusCodes.DEVELOPER_ERROR -> DriveAuthProblem.NOT_REGISTERED
+            /**
+             * An account that is not on the device comes back as CANCELED too
+             * ("[28433] Cannot find a matching credential.", seen on an emulator
+             * without that account, 2026-11-30): told apart by its message.
+             */
+            NO_SUCH_ACCOUNT in error.message.orEmpty() -> DriveAuthProblem.ACCOUNT_NOT_ON_DEVICE
+            error.statusCode == CommonStatusCodes.CANCELED -> DriveAuthProblem.CANCELLED
+            else -> DriveAuthProblem.OTHER
+        }
+        return DriveAuthorization.Failed(problem, "${error.statusCode} ${error.message.orEmpty()}".trim())
+    }
+
+    private fun playServicesReady(): Boolean =
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+
+    /** What Google needs to register the app: its package and the SHA-1 of the key it is signed with. */
+    fun registration(): DriveRegistration = DriveRegistration(
+        packageName = context.packageName,
+        sha1 = signingSha1(),
+    )
+
+    private fun signingSha1(): String? = runCatching {
+        val pm = context.packageManager
+        val certificate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+                ?: return@runCatching null
+            if (info.hasMultipleSigners()) info.apkContentsSigners.firstOrNull() else info.signingCertificateHistory.lastOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures?.firstOrNull()
+        } ?: return@runCatching null
+        MessageDigest.getInstance("SHA-1").digest(certificate.toByteArray()).joinToString(":") { "%02X".format(it) }
+    }.getOrNull()
+
+    companion object {
+        const val DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+        const val GOOGLE_ACCOUNT_TYPE = "com.google"
+        private const val NO_SUCH_ACCOUNT = "matching credential"
+    }
+}
+
+data class DriveRegistration(val packageName: String, val sha1: String?)
+
+private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation ->
+    addOnSuccessListener { continuation.resume(it) }
+    addOnFailureListener { continuation.resumeWithException(it) }
+    addOnCanceledListener { continuation.cancel() }
+}

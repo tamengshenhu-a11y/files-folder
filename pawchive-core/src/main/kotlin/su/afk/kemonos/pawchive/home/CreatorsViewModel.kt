@@ -30,6 +30,8 @@ data class CreatorsState(
     val error: String? = null,
     val message: String? = null,
     val defaultKinds: Set<PawFileKind> = PawFileKind.ALL,
+    /** Что предложить в выборе типов: Drive — только в сборке, которая его качает. */
+    val kindChoices: List<PawFileKind> = PawFileKind.choices(driveSupported = false),
 )
 
 @HiltViewModel
@@ -40,9 +42,12 @@ class CreatorsViewModel @Inject constructor(
     private val navigationManager: NavigationManager,
     private val sortStore: PawCreatorSortStore,
     private val settings: PawSettingsStore,
+    drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(CreatorsState(sort = sortStore.read()))
+    private val _state = MutableStateFlow(
+        CreatorsState(sort = sortStore.read(), kindChoices = PawFileKind.choices(drive.supported)),
+    )
     val state: StateFlow<CreatorsState> = _state.asStateFlow()
 
     private var fetching = false

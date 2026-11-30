@@ -59,4 +59,8 @@ abstract class ArchiveRetryBindings {
     /** Не привязана — папку готового файла открывает система. */
     @dagger.BindsOptionalOf
     abstract fun folderOpener(): su.afk.kemonos.download.api.IDownloadFolderOpener
+
+    /** Не привязан — все ссылки обычные, http(s), и качаются как есть. */
+    @dagger.BindsOptionalOf
+    abstract fun sourceResolver(): su.afk.kemonos.download.api.IDownloadSourceResolver
 }

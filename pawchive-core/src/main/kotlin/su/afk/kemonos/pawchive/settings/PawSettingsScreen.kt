@@ -55,6 +55,7 @@ internal fun PawSettingsScreen(
     onRefreshStorage: () -> Unit,
     onStorageRoot: (Boolean) -> Unit = {},
     onClearLedger: () -> Unit = {},
+    onOpenDriveAccounts: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -168,12 +169,29 @@ internal fun PawSettingsScreen(
             }
 
             Text(stringResource(R.string.paw_settings_default_kinds), style = MaterialTheme.typography.bodyMedium)
-            PawFileKind.entries.forEach { kind ->
+            state.kindChoices.forEach { kind ->
                 SwitchRow(
                     title = stringResource(kind.labelRes()),
                     checked = kind in state.kinds,
                     onChecked = { onToggleKind(kind) },
                 )
+            }
+
+            if (state.driveAccounts) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(stringResource(R.string.paw_settings_drive_accounts), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            stringResource(R.string.paw_settings_drive_accounts_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = onOpenDriveAccounts) { Text(stringResource(R.string.paw_settings_drive_accounts_open)) }
+                }
             }
 
             HorizontalDivider()

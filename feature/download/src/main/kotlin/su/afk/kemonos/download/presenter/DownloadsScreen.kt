@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import su.afk.kemonos.download.R
+import su.afk.kemonos.download.api.SourceFailure
 import su.afk.kemonos.download.presenter.model.DownloadUiItem
 import su.afk.kemonos.preferences.ui.DateFormatMode
 import su.afk.kemonos.ui.date.toUiDateTimeWithTime
@@ -685,7 +686,12 @@ private fun Int.toReasonLabel(reason: Int?): String? {
             DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> stringResource(R.string.downloads_reason_unhandled_http_code)
             DownloadManager.ERROR_UNKNOWN -> stringResource(R.string.downloads_reason_unknown_error)
             404 -> stringResource(R.string.downloads_reason_not_found)
+            401 -> stringResource(R.string.downloads_reason_unauthorized)
             in 400..599 -> stringResource(R.string.downloads_reason_http, reason)
+            SourceFailure.NOT_A_FILE -> stringResource(R.string.downloads_reason_not_a_file)
+            SourceFailure.NEEDS_ACCOUNT -> stringResource(R.string.downloads_reason_needs_account)
+            SourceFailure.ACCOUNT_CONFIRM -> stringResource(R.string.downloads_reason_account_confirm)
+            SourceFailure.ACCOUNT_UNAVAILABLE -> stringResource(R.string.downloads_reason_account_unavailable)
             else -> stringResource(R.string.downloads_reason_error_code, reason)
         }
 

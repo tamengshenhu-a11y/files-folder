@@ -83,6 +83,9 @@ androidComponents {
 dependencies {
     implementation(project(":pawchive-core"))
 
+    /** Google account for Drive links that open only after a sign-in. */
+    implementation(libs.play.services.auth)
+
     implementation(libs.bundles.hilt)
     ksp(libs.dagger.hilt.compiler)
     ksp(libs.androidx.hilt.compiler)

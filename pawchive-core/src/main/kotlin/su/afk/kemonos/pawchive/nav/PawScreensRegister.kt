@@ -89,6 +89,7 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
 
         entry<PawDestination.Settings> {
             val viewModel = hiltViewModel<PawSettingsViewModel>()
+            val settingsContext = androidx.compose.ui.platform.LocalContext.current
             val state by viewModel.state.collectAsState()
             PawSettingsScreen(
                 state = state,
@@ -108,6 +109,9 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
                 onRefreshStorage = viewModel::refreshStorage,
                 onStorageRoot = viewModel::setPlaceAtStorageRoot,
                 onClearLedger = viewModel::clearLedger,
+                onOpenDriveAccounts = {
+                    viewModel.driveAccountsIntent(settingsContext)?.let(settingsContext::startActivity)
+                },
             )
         }
 

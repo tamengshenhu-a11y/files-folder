@@ -66,6 +66,12 @@ class DebugDownloadReceiver : BroadcastReceiver() {
     @Inject lateinit var tracked: ITrackedDownloadsRepository
     @Inject lateinit var comments: IStoreCommentsRepository
     @Inject lateinit var rowsOf: su.afk.kemonos.download.api.IDownloadRows
+    @Inject lateinit var driveAccounts: su.afk.kemonos.pawchive.drive.DriveAccountStore
+    @Inject lateinit var drivePending: su.afk.kemonos.pawchive.drive.DrivePendingStore
+    @Inject lateinit var driveTokens: su.afk.kemonos.browseextract.drive.GoogleDriveTokens
+    @Inject lateinit var pawPosts: su.afk.kemonos.pawchive.posts.PawPostsRepository
+    @Inject lateinit var driveClients: su.afk.kemonos.pawchive.drive.DriveClients
+    @Inject lateinit var pawDrive: su.afk.kemonos.pawchive.drive.PawDriveDownloads
 
     private val noComment = CommentDomain(
         id = "0",
@@ -87,6 +93,12 @@ class DebugDownloadReceiver : BroadcastReceiver() {
                     "restore" -> restore(context)
                     "journal" -> journal(context, intent)
                     "queue" -> queue(intent)
+                    "drive" -> drive(intent)
+                    "drivestate" -> driveState()
+                    "drivereset" -> driveReset(context)
+                    "driveauth" -> driveAuth(intent)
+                    "driveprobe" -> driveProbe(intent)
+                    "driveretry" -> driveRetry(intent)
                     else -> single(intent)
                 }
             } catch (error: Exception) {
@@ -144,6 +156,146 @@ class DebugDownloadReceiver : BroadcastReceiver() {
             )
         }
         Log.i(TAG, "queued $count files to wait for places")
+    }
+
+    /**
+     * A queue with Google Drive links, through the real worker: made-up posts
+     * whose text holds [links] (space separated), handed over as a selection,
+     * so nothing is asked of the source. Use public test files only.
+     *
+     *   ... --es action drive --es links "https://drive.google.com/drive/folders/<id> https://drive.google.com/file/d/<id>/view"      *       [--es creator dbgdrive] [--es creatorId 9300] [--ei posts 1] [--es kinds DRIVE,IMAGE]
+     */
+    private suspend fun drive(intent: Intent) {
+        val links = intent.getStringExtra("links")?.split(' ')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (links.isEmpty()) return
+        val creator = intent.getStringExtra("creator") ?: "dbgdrive"
+        val creatorId = intent.getStringExtra("creatorId") ?: "9300"
+        val postCount = intent.getIntExtra("posts", 1).coerceIn(1, links.size)
+        val kinds = intent.getStringExtra("kinds")?.split(',')
+            ?.mapNotNull { runCatching { PawFileKind.valueOf(it.trim()) }.getOrNull() }?.toSet()
+            ?.ifEmpty { null } ?: setOf(PawFileKind.DRIVE)
+        val chunks = links.chunked((links.size + postCount - 1) / postCount)
+        val list = chunks.mapIndexed { i, chunk ->
+            PostDomain(
+                id = "$creatorId${i + 1}",
+                userId = creatorId,
+                service = "fanbox",
+                title = "drive test ${i + 1}",
+                content = chunk.joinToString("") { "<p><a href=\"$it\">$it</a></p>" },
+                substring = null,
+                added = null,
+                published = "2026-11-%02dT10:00:00".format(i + 1),
+                edited = null,
+                file = null,
+                incompleteRewards = null,
+                poll = null,
+                attachments = emptyList(),
+                tags = emptyList(),
+                nextId = null,
+                prevId = null,
+                favedSeq = null,
+                favCount = null,
+            )
+        }
+        list.forEach { post -> comments.updateComments(post.service, post.userId, post.id, listOf(noComment)) }
+        val path = handoff.saveMany(list)
+        scheduler.enqueue(
+            PawDownloadRequest(
+                service = "fanbox",
+                creatorId = creatorId,
+                creatorName = creator,
+                postId = null,
+                kinds = kinds,
+                batchPath = path,
+            )
+        )
+        Log.i(TAG, "drive batch enqueued posts=${list.size} links=${links.size} kinds=$kinds")
+    }
+
+    private fun driveState() {
+        val settings = driveAccounts.current()
+        Log.i(TAG, "drive settings: mode=${settings.mode} accounts=${settings.accounts.size} default=${settings.defaultAccount != null} rules=${settings.rules.mapValues { it.value.account ?: "skip" }}")
+        drivePending.all().forEach { link ->
+            Log.i(TAG, "  pending ${link.creatorName}/${link.postId} ${link.ref.substringBefore(':')} reason=${link.reason} tried=${link.account != null}")
+        }
+        Log.i(TAG, "  pending total=${drivePending.all().size}")
+    }
+
+    /**
+     * What Google answers for an account, without any screen: shows whether the
+     * app is registered (NOT_REGISTERED) and whether the account has agreed.
+     *
+     *   ... --es action driveauth --es account someone@example.com
+     */
+    private suspend fun driveAuth(intent: Intent) {
+        val account = intent.getStringExtra("account") ?: return
+        val result = driveTokens.authorize(account)
+        val text = when (result) {
+            is su.afk.kemonos.browseextract.drive.DriveAuthorization.Granted -> "granted (token ${result.token.length} chars)"
+            is su.afk.kemonos.browseextract.drive.DriveAuthorization.NeedsScreen -> "needs Google's screen"
+            is su.afk.kemonos.browseextract.drive.DriveAuthorization.Failed -> "failed ${result.problem}: ${result.detail}"
+        }
+        Log.i(TAG, "driveauth: $text; registration=${driveTokens.registration()}")
+    }
+
+    /**
+     * The real source, read only: which of a creator's posts mention google.com
+     * (search), one post's text through the app's own client, the Drive links in
+     * it and what the first one holds. Logs counts and kinds, downloads nothing.
+     *
+     *   ... --es action driveprobe --es service patreon --es creatorId 123 [--es postId 456]
+     */
+    private suspend fun driveProbe(intent: Intent) {
+        val service = intent.getStringExtra("service") ?: return
+        val creatorId = intent.getStringExtra("creatorId") ?: return
+        val ids = pawPosts.postIdsContaining(service, creatorId, "google.com")
+        Log.i(TAG, "driveprobe: search found ${ids?.size ?: "nothing (failed)"} posts")
+        val postId = intent.getStringExtra("postId") ?: ids?.firstOrNull() ?: return
+        su.afk.kemonos.utils.net.SourceRequestPacer.awaitTurn()
+        val content = pawPosts.postContent(service, creatorId, postId)
+        val refs = su.afk.kemonos.pawchive.drive.DriveLinks.find(content)
+        Log.i(TAG, "driveprobe: post text ${content?.length ?: -1} chars, links ${refs.map { it.javaClass.simpleName }}")
+        val first = refs.firstOrNull() ?: return
+        val expander = su.afk.kemonos.pawchive.drive.DriveExpander(driveClients.web, driveClients.api, tokens = null)
+        when (val result = expander.expand(first, account = null)) {
+            is su.afk.kemonos.pawchive.drive.DriveExpansion.Files ->
+                Log.i(TAG, "driveprobe: first link holds ${result.jobs.size} files in ${result.jobs.map { it.path.substringBeforeLast('/', "") }.distinct().size} folders")
+            else -> Log.i(TAG, "driveprobe: first link: $result")
+        }
+    }
+
+    /**
+     * What the question's answer starts: a queue that retries the waiting links
+     * of one creator with [account] (or as the settings decide, without it).
+     *
+     *   ... --es action driveretry [--es account someone@example.com] [--es creatorId 9300]
+     */
+    private fun driveRetry(intent: Intent) {
+        val account = intent.getStringExtra("account")
+        val creatorId = intent.getStringExtra("creatorId")
+        val links = drivePending.all().filter { creatorId == null || it.creatorId == creatorId }
+        val first = links.firstOrNull() ?: return Log.i(TAG, "driveretry: nothing waiting").let { }
+        val mine = links.filter { it.creatorKey == first.creatorKey }
+        val path = pawDrive.saveRetry(su.afk.kemonos.pawchive.drive.DriveRetry(account = account, links = mine))
+        drivePending.remove(mine.map { it.key })
+        scheduler.enqueue(
+            PawDownloadRequest(
+                service = first.service,
+                creatorId = first.creatorId,
+                creatorName = first.creatorName,
+                postId = null,
+                kinds = setOf(PawFileKind.DRIVE),
+                drivePath = path,
+            )
+        )
+        Log.i(TAG, "driveretry: ${mine.size} links of ${first.creatorName} with ${if (account == null) "the settings" else "an account"}")
+    }
+
+    private fun driveReset(context: Context) {
+        drivePending.clear()
+        driveAccounts.update { su.afk.kemonos.pawchive.drive.DriveAccountSettings(accounts = it.accounts, defaultAccount = it.defaultAccount) }
+        su.afk.kemonos.pawchive.drive.DriveNotice.cancel(context)
+        Log.i(TAG, "drive: pending cleared, mode and creator rules reset")
     }
 
     /**
