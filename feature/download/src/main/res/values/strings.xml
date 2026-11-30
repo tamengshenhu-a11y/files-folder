@@ -27,6 +27,8 @@
     <string name="downloads_reason_unhandled_http_code">Unhandled HTTP code</string>
     <string name="downloads_reason_unknown_error">Unknown error</string>
     <string name="downloads_reason_error_code">Error %1$d</string>
+    <string name="downloads_reason_not_found">Not found (404). This file will not be retried on its own.</string>
+    <string name="downloads_reason_http">HTTP %1$d</string>
     <string name="downloads_reason_queued_for_wifi">Queued for Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Waiting for network</string>
     <string name="downloads_reason_waiting_to_retry">Waiting to retry</string>
@@ -40,11 +42,15 @@
     <string name="downloads_action_restart">Restart</string>
     <string name="downloads_action_restart_all">Restart all</string>
     <string name="downloads_action_stop_all">Stop all</string>
+    <string name="downloads_action_clear_failed">Clear failed</string>
     <string name="downloads_action_cancel_all">Cancel all</string>
-    <string name="downloads_cancel_all_title">Cancel active downloads?</string>
-    <string name="downloads_cancel_all_message">This will cancel and remove %1$d active downloads from Kemonos.</string>
+    <string name="downloads_cancel_all_title">Cancel downloads?</string>
+    <string name="downloads_cancel_all_message">This will cancel and remove %1$d downloads from Kemonos. They will not start again on their own.</string>
     <string name="downloads_action_cancel_dismiss">Cancel</string>
     <string name="downloads_action_delete">Delete</string>
     <string name="downloads_action_delete_completed">Delete all completed downloads</string>
     <string name="downloads_actions">Download actions</string>
+    <string name="downloads_password_needed">Password needed. The archive stayed on the device.</string>
+    <string name="downloads_password_label">Archive password</string>
+    <string name="downloads_password_retry">Extract</string>
 </resources>

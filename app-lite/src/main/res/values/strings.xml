@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kemonos Lite</string>
+
+    <string name="lite_tab_favorites">Favorites</string>
+    <string name="lite_tab_downloads">Downloads</string>
+    <string name="lite_tab_account">Account</string>
+</resources>

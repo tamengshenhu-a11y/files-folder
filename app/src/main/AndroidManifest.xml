@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Переносы в PikPak идут фоновой работой и показывают уведомление о прогрессе -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
     <application
         android:name="su.afk.kemonos.di.App"
         android:allowBackup="true"
@@ -64,6 +69,33 @@
                 <data android:pathPrefix="/creators/"/>
             </intent-filter>
         </activity>
+
+        <!--
+            Сервис WorkManager объявлен в библиотеке без foregroundServiceType, а воркер
+            переноса стартует его как dataSync. Без этого переопределения система
+            отклоняет startForeground: тип 0x1 не входит в объявленный 0x0.
+        -->
+        <service
+                android:name="androidx.work.impl.foreground.SystemForegroundService"
+                android:foregroundServiceType="dataSync"
+                tools:node="merge"
+                tools:replace="android:foregroundServiceType" />
+
+        <!--
+            WorkManager инициализируется из App (Configuration.Provider),
+            поэтому стартовый инициализатор по умолчанию нужно снять:
+            иначе он поднимет WorkManager раньше, с фабрикой без Hilt.
+        -->
+        <provider
+                android:name="androidx.startup.InitializationProvider"
+                android:authorities="${applicationId}.androidx-startup"
+                android:exported="false"
+                tools:node="merge">
+            <meta-data
+                    android:name="androidx.work.WorkManagerInitializer"
+                    android:value="androidx.startup"
+                    tools:node="remove"/>
+        </provider>
 
         <provider
                 android:name="androidx.core.content.FileProvider"

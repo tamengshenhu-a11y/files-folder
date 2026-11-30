@@ -17,6 +17,12 @@ import su.afk.kemonos.storage.api.repository.favorites.post.IStoreFavoritePostsR
 import su.afk.kemonos.storage.api.repository.favorites.updates.IFreshFavoriteArtistsUpdatesRepository
 import su.afk.kemonos.storage.api.repository.localLikes.IStoreLocalLikedArtistsRepository
 import su.afk.kemonos.storage.api.repository.localLikes.IStoreLocalLikedPostsRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IBulkFailureRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IPostArchiveRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IPostUploadRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IBulkQueueRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IPikPakIndexRepository
+import su.afk.kemonos.storage.api.repository.pikpak.IPikPakTransfersRepository
 import su.afk.kemonos.storage.api.repository.popular.IStoragePopularPostsRepository
 import su.afk.kemonos.storage.api.repository.post.IStoragePostStorageRepository
 import su.afk.kemonos.storage.api.repository.postsSearch.IStoragePostsSearchRepository
@@ -37,6 +43,12 @@ import su.afk.kemonos.storage.repository.favorites.post.StoreFavoritePostsReposi
 import su.afk.kemonos.storage.repository.favorites.updates.FreshFavoriteArtistsUpdatesRepository
 import su.afk.kemonos.storage.repository.localLikes.StoreLocalLikedArtistsRepository
 import su.afk.kemonos.storage.repository.localLikes.StoreLocalLikedPostsRepository
+import su.afk.kemonos.storage.repository.pikpak.BulkFailureRepository
+import su.afk.kemonos.storage.repository.pikpak.PostArchiveRepository
+import su.afk.kemonos.storage.repository.pikpak.PostUploadRepository
+import su.afk.kemonos.storage.repository.pikpak.BulkQueueRepository
+import su.afk.kemonos.storage.repository.pikpak.PikPakIndexRepository
+import su.afk.kemonos.storage.repository.pikpak.PikPakTransfersRepository
 import su.afk.kemonos.storage.repository.popular.StoragePopularPostsRepository
 import su.afk.kemonos.storage.repository.post.StoragePostStorageRepository
 import su.afk.kemonos.storage.repository.postsSearch.StoragePostsSearchRepository
@@ -45,6 +57,8 @@ import su.afk.kemonos.storage.repository.profile.StoreProfileRepository
 import su.afk.kemonos.storage.repository.profilePosts.StorageCreatorPostsRepository
 import su.afk.kemonos.storage.repository.tags.StoreTagsRepository
 import javax.inject.Singleton
+import su.afk.kemonos.storage.api.repository.download.IDeadSourceFilesRepository
+import su.afk.kemonos.storage.repository.download.DeadSourceFilesRepository
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -125,6 +139,30 @@ internal interface RepositoryModule {
     @Singleton
     @Binds
     fun bindTrackedDownloadsRepository(impl: TrackedDownloadsRepository): ITrackedDownloadsRepository
+
+    @Singleton
+    @Binds
+    fun bindPikPakTransfersRepository(impl: PikPakTransfersRepository): IPikPakTransfersRepository
+
+    @Binds
+    fun bindPikPakIndexRepository(impl: PikPakIndexRepository): IPikPakIndexRepository
+
+    @Binds
+    fun bindBulkQueueRepository(impl: BulkQueueRepository): IBulkQueueRepository
+
+    @Binds
+    fun bindBulkFailureRepository(impl: BulkFailureRepository): IBulkFailureRepository
+
+    @Binds
+    fun bindPostUploadRepository(impl: PostUploadRepository): IPostUploadRepository
+
+    @Binds
+    fun bindPostArchiveRepository(impl: PostArchiveRepository): IPostArchiveRepository
+
+    @Binds
+    fun bindDeadSourceFilesRepository(
+        impl: DeadSourceFilesRepository
+    ): IDeadSourceFilesRepository
 
     @Singleton
     @Binds

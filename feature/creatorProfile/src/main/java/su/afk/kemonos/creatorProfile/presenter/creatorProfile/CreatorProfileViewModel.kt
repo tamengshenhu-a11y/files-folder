@@ -7,6 +7,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -14,6 +15,11 @@ import kotlinx.coroutines.flow.onEach
 import su.afk.kemonos.creatorProfile.api.IGetProfileUseCase
 import su.afk.kemonos.creatorProfile.api.domain.models.profileCommunity.CommunityChannel
 import su.afk.kemonos.creatorProfile.domain.paging.GetProfilePostsPagingUseCase
+import su.afk.kemonos.pikpak.api.BulkDownloadEntry
+import su.afk.kemonos.pikpak.api.IBulkDownloadQueue
+import su.afk.kemonos.download.api.IDownloadQueueControl
+import su.afk.kemonos.pikpak.api.IBulkDownloadProgress
+import su.afk.kemonos.pikpak.api.IPikPakTransferEnqueuer
 import su.afk.kemonos.creatorProfile.navigation.CreatorDestination
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.CreatorProfileState.*
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.delegates.LikeDelegate
@@ -51,6 +57,10 @@ internal class CreatorProfileViewModel @AssistedInject constructor(
     private val navigationDelegate: NavigationDelegate,
     private val loadingTabsContent: LoadingTabsContent,
     private val getProfilePostsPagingUseCase: GetProfilePostsPagingUseCase,
+    private val bulkDownloadQueue: IBulkDownloadQueue,
+    private val downloadQueueControl: IDownloadQueueControl,
+    private val pikPakEnqueuer: IPikPakTransferEnqueuer,
+    private val bulkProgress: IBulkDownloadProgress,
     private val navManager: NavigationManager,
     private val invalidateProfilePostsCache: InvalidateProfilePostsCacheUseCase,
     private val observeAuthorBlacklisted: ObserveAuthorBlacklistedUseCase,
@@ -95,6 +105,12 @@ internal class CreatorProfileViewModel @AssistedInject constructor(
             Event.ToggleHasAttachments -> toggleHasAttachments()
             Event.ToggleHasImages -> toggleHasImages()
             Event.ToggleBlacklist -> toggleBlacklist()
+            Event.DownloadAllPosts -> downloadAllPosts()
+            Event.StopAllDownloads -> stopAllDownloads()
+            is Event.ConfirmBulkDownload -> confirmBulkDownload(event.zipFlat, event.tags)
+            Event.DismissBulkDownloadDialog -> setState { copy(bulkDownloadDialogVisible = false) }
+            Event.AbortBulkDownload -> abortBulkDownload()
+            Event.AbortEverything -> abortEverything()
 
             Event.FavoriteClick -> onFavoriteClick()
         }
@@ -127,6 +143,8 @@ internal class CreatorProfileViewModel @AssistedInject constructor(
 
     init {
         observeUiSetting()
+        observeActiveDownloads()
+        observeBulkQueue()
 
         if (!isDiscordProfile(currentState.service)) {
             observeBlacklist()
@@ -448,6 +466,160 @@ internal class CreatorProfileViewModel @AssistedInject constructor(
             .onEach { inBlacklist ->
                 setState { copy(isInBlacklist = inBlacklist) }
             }
+            .launchIn(viewModelScope)
+    }
+
+    /**
+     * Массовая загрузка всех постов автора.
+     *
+     * Сбор идёт по страницам ленты и может занять заметное время, поэтому
+     * флаг в состоянии блокирует повторный запуск: два одинаковых обхода
+     * ничего не добавят, а очередь удвоят.
+     */
+    /**
+     * Спрашивает раскладку архивов и только потом запускает обход.
+     *
+     * После запуска передумать уже нельзя: часть постов распакуется по старому
+     * ответу, и папка автора окажется смешанной.
+     */
+    private fun downloadAllPosts() {
+        /**
+         * Автор уже в очереди — это не повод отказывать.
+         *
+         * Повторное нажатие остаётся способом вернуть в работу то, что
+         * пользователь остановил: подтверждение сначала снимает остановку, а
+         * заявка на уже стоящего в очереди автора просто ничего не меняет.
+         */
+        val state = currentState
+        if (state.service.isBlank() || state.id.isBlank()) return
+
+        viewModelScope.launch {
+            /** Настройка читается до setState: редьюсер состояния не suspend. */
+            val flat = runCatching { pikPakEnqueuer.isZipFlat() }.getOrDefault(true)
+
+            setState {
+                copy(
+                    bulkDownloadDialogVisible = true,
+                    zipFlat = flat,
+                )
+            }
+        }
+    }
+
+    /**
+     * Ставит автора в очередь массовых загрузок.
+     *
+     * Раньше обход ленты жил в этом ViewModel и умирал вместе с экраном.
+     * Теперь экран только заявляет автора: качает его очередь приложения,
+     * и уход с экрана ничего не отменяет.
+     */
+    private fun confirmBulkDownload(zipFlat: Boolean, tags: List<String>) {
+        val state = currentState
+        if (state.service.isBlank() || state.id.isBlank()) return
+
+        setState { copy(bulkDownloadDialogVisible = false, zipFlat = zipFlat) }
+
+        viewModelScope.launch {
+            /**
+             * Сначала возвращаем то, что пользователь остановил: остановленные
+             * файлы могли остаться от другого автора, и раньше они молча
+             * отменяли новую загрузку.
+             */
+            val resumed = runCatching {
+                downloadQueueControl.restartStopped() + pikPakEnqueuer.restartCanceled()
+            }.getOrDefault(0)
+
+            if (resumed > 0) setEffect(Effect.BulkDownloadResumed(resumed))
+
+            val reserved = bulkDownloadQueue.reserve(
+                entry = BulkDownloadEntry(
+                    key = "${state.service}:${state.id}",
+                    service = state.service,
+                    creatorId = state.id,
+                    creatorName = state.profile?.name.orEmpty(),
+                    tags = tags,
+                ),
+                zipFlat = zipFlat,
+            )
+
+            android.util.Log.i(
+                "KemonosBulk",
+                "reserve service=${state.service} id=${state.id} added=$reserved " +
+                    "resumed=$resumed tags=${tags.joinToString(",").ifEmpty { "all" }}",
+            )
+
+            setEffect(Effect.BulkDownloadReserved(alreadyQueued = !reserved))
+        }
+    }
+
+    /** Остановить всё, что сейчас качается или выгружается. */
+    private fun stopAllDownloads() {
+        viewModelScope.launch {
+            /** Заявленные авторы тоже ждут: иначе очередь тут же начнёт следующего. */
+            bulkDownloadQueue.clear()
+
+            runCatching {
+                downloadQueueControl.stopAll()
+                pikPakEnqueuer.cancelAll()
+            }.onFailure { errorHandler.parse(it) }
+
+            setEffect(Effect.BulkDownloadStopped)
+        }
+    }
+
+    /** Прервать только сбор постов; уже поставленное продолжит качаться. */
+    /**
+     * Полный отказ от текущей работы.
+     *
+     * Снимает и подготовку постов — стадию, которую пофайловая остановка
+     * не видит: без этого воркеры продолжают качать уже после «остановить всё».
+     */
+    private fun abortEverything() {
+        viewModelScope.launch {
+            /** Заявленные авторы тоже отменяются: иначе очередь тут же начнёт следующего. */
+            bulkDownloadQueue.clear()
+
+            runCatching {
+                pikPakEnqueuer.abortAll()
+                downloadQueueControl.abortAll()
+            }.onFailure { errorHandler.parse(it) }
+
+            bulkProgress.finish()
+
+            setEffect(Effect.BulkDownloadAborted)
+        }
+    }
+
+    /** Снимает с очереди только этого автора: чужие заявки не трогаем. */
+    private fun abortBulkDownload() {
+        val state = currentState
+        bulkDownloadQueue.cancel("${state.service}:${state.id}")
+    }
+
+    /**
+     * Кнопки остановки показываются, пока автор в очереди.
+     *
+     * Признак нельзя держать в состоянии экрана: очередь общая, и загрузка
+     * этого автора идёт, даже когда экран был закрыт и открыт заново.
+     */
+    private fun observeBulkQueue() {
+        bulkDownloadQueue.entries
+            .onEach { queued ->
+                val state = currentState
+                val mine = queued.any { it.key == "${state.service}:${state.id}" }
+
+                setState { copy(bulkDownloadInProgress = mine) }
+            }
+            .launchIn(viewModelScope)
+    }
+
+    private fun observeActiveDownloads() {
+        combine(
+            downloadQueueControl.observeActiveCount(),
+            pikPakEnqueuer.observeActiveCount(),
+        ) { downloads, transfers -> downloads + transfers }
+            .distinctUntilChanged()
+            .onEach { count -> setState { copy(activeDownloads = count) } }
             .launchIn(viewModelScope)
     }
 

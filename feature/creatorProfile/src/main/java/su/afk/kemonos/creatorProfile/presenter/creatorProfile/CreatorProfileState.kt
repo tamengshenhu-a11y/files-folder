@@ -70,6 +70,18 @@ internal class CreatorProfileState {
         val favoriteActionLoading: Boolean = false,
         val isInBlacklist: Boolean = false,
 
+        /** Идёт сбор постов автора для массовой загрузки. */
+        val bulkDownloadInProgress: Boolean = false,
+
+        /** Сколько файлов сейчас в работе: по этому числу показывается остановка. */
+        val activeDownloads: Int = 0,
+
+        /** Показан ли вопрос о раскладке архивов. */
+        val bulkDownloadDialogVisible: Boolean = false,
+
+        /** Текущий ответ на этот вопрос. */
+        val zipFlat: Boolean = true,
+
         val uiSettingModel: UiSettingModel = UiSettingModel(),
     ) : UiState
 
@@ -107,6 +119,27 @@ internal class CreatorProfileState {
 
         /** избранное */
         data object FavoriteClick : Event
+
+        /** Скачать все посты автора одной командой; повторное нажатие — возобновить. */
+        data object DownloadAllPosts : Event
+
+        /** Остановить все загрузки. Остановленное возвращается тем же «скачать всё». */
+        data object StopAllDownloads : Event
+
+        /** Выбор раскладки архивов перед запуском. */
+        /** @param tags пусто — весь автор; иначе только посты с этими метками. */
+        data class ConfirmBulkDownload(
+            val zipFlat: Boolean,
+            val tags: List<String> = emptyList(),
+        ) : Event
+
+        data object DismissBulkDownloadDialog : Event
+
+        /** Прервать сам обход ленты, не трогая уже поставленное в очередь. */
+        data object AbortBulkDownload : Event
+
+        /** Отказаться от всей текущей работы без возможности продолжить. */
+        data object AbortEverything : Event
     }
 
     sealed interface Effect : UiEffect {
@@ -116,6 +149,26 @@ internal class CreatorProfileState {
         data object AddedToBlacklist : Effect
         data object AlreadyInBlacklist : Effect
         data object RemovedFromBlacklist : Effect
+
+        /**
+         * @param uploaded файлы ушли в PikPak, а не только в «Загрузки»:
+         *                 экран показывает разный текст.
+         */
+        /** Сколько загрузок вернулось в работу после остановки. */
+        data class BulkDownloadResumed(val count: Int) : Effect
+
+        data object BulkDownloadStopped : Effect
+
+        data object BulkDownloadAborted : Effect
+
+        /** @param alreadyQueued автор уже стоял в очереди — повторное нажатие ничего не меняет. */
+        data class BulkDownloadReserved(val alreadyQueued: Boolean) : Effect
+
+        data class BulkDownloadQueued(
+            val posts: Int,
+            val files: Int,
+            val uploaded: Boolean,
+        ) : Effect
     }
 }
 

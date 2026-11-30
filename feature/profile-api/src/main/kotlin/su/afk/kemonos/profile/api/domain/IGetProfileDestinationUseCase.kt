@@ -4,4 +4,7 @@ import androidx.navigation3.runtime.NavKey
 
 interface IGetProfileDestinationUseCase {
     fun getProfileDest(): NavKey
+
+    /** Экран избранных авторов: он же корень одноимённой вкладки. */
+    fun getFavoriteCreatorsDest(): NavKey
 }

@@ -30,6 +30,7 @@ import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.SearchBar
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.SimilarCreatorsScreen
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.TagsScreen
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.discordProfile.DiscordProfilePlaceholder
+import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.BulkDownloadDialog
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.header.CreatorScreenTopBar
 import su.afk.kemonos.creatorProfile.presenter.creatorProfile.view.header.ProfileTabsBar
 import su.afk.kemonos.deepLink.utils.openUrlInBrowser
@@ -59,6 +60,11 @@ internal fun CreatorScreen(
     val authorBlacklistAdded = stringResource(R.string.author_blacklist_added)
     val authorBlacklistRemoved = stringResource(R.string.author_blacklist_removed)
     val authorBlacklistAlreadyExists = stringResource(R.string.author_blacklist_already_exists)
+    val bulkDownloadEmpty = stringResource(R.string.bulk_download_empty)
+    val bulkDownloadStopped = stringResource(R.string.bulk_download_stopped)
+    val bulkDownloadAborted = stringResource(R.string.bulk_download_aborted)
+    val bulkDownloadReserved = stringResource(R.string.bulk_download_reserved)
+    val bulkDownloadAlreadyQueued = stringResource(R.string.bulk_download_already_queued)
     val posts = if (state.selectedTab == ProfileTab.POSTS) {
         state.profilePosts.collectAsLazyPagingItems()
     } else {
@@ -82,8 +88,42 @@ internal fun CreatorScreen(
                 CreatorProfileState.Effect.AddedToBlacklist -> context.toast(authorBlacklistAdded)
                 CreatorProfileState.Effect.RemovedFromBlacklist -> context.toast(authorBlacklistRemoved)
                 CreatorProfileState.Effect.AlreadyInBlacklist -> context.toast(authorBlacklistAlreadyExists)
+
+                CreatorProfileState.Effect.BulkDownloadStopped -> context.toast(bulkDownloadStopped)
+
+                CreatorProfileState.Effect.BulkDownloadAborted -> context.toast(bulkDownloadAborted)
+
+                is CreatorProfileState.Effect.BulkDownloadResumed -> context.toast(
+                    context.getString(R.string.bulk_download_resumed, effect.count)
+                )
+
+                is CreatorProfileState.Effect.BulkDownloadReserved -> context.toast(
+                    if (effect.alreadyQueued) bulkDownloadAlreadyQueued else bulkDownloadReserved
+                )
+
+                is CreatorProfileState.Effect.BulkDownloadQueued -> context.toast(
+                    if (effect.files == 0) {
+                        bulkDownloadEmpty
+                    } else {
+                        val template = if (effect.uploaded) {
+                            R.string.bulk_download_queued_pikpak
+                        } else {
+                            R.string.bulk_download_queued
+                        }
+                        context.getString(template, effect.posts, effect.files)
+                    }
+                )
             }
         }
+    }
+
+    if (state.bulkDownloadDialogVisible) {
+        BulkDownloadDialog(
+            initialFlat = state.zipFlat,
+            tags = state.profileTags,
+            onConfirm = { flat, tags -> onEvent(Event.ConfirmBulkDownload(flat, tags)) },
+            onDismiss = { onEvent(Event.DismissBulkDownloadDialog) },
+        )
     }
 
     val pullState = rememberPullToRefreshState()
@@ -113,6 +153,12 @@ internal fun CreatorScreen(
                 onOpenPlatform = { onEvent(Event.OpenCreatorPlatformLink(it)) },
                 isInBlacklist = state.isInBlacklist,
                 onToggleBlacklist = { onEvent(Event.ToggleBlacklist) },
+                bulkDownloadInProgress = state.bulkDownloadInProgress,
+                downloadsActive = state.activeDownloads > 0,
+                onDownloadAllPosts = { onEvent(Event.DownloadAllPosts) },
+                onStopAllDownloads = { onEvent(Event.StopAllDownloads) },
+                onAbortBulkDownload = { onEvent(Event.AbortBulkDownload) },
+                onAbortEverything = { onEvent(Event.AbortEverything) },
             )
         },
         contentModifier = Modifier.padding(horizontal = 8.dp),

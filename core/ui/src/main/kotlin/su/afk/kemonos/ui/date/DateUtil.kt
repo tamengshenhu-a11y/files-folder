@@ -56,6 +56,32 @@ fun String.toUiDateTime(
     return s
 }
 
+/**
+ * Дата источника в миллисекундах. null — формат не распознан.
+ *
+ * Нужна сравнению «пост новее последней выгрузки»: форматированная строка для
+ * этого не годится, а формы записи у источников те же, что и при выводе.
+ */
+fun String.toEpochMillisOrNull(zoneId: ZoneId = ZoneId.systemDefault()): Long? {
+    val s = trim()
+    if (s.isBlank()) return null
+
+    if (s.endsWith("Z", ignoreCase = true) || s.contains('+') || s.lastIndexOf('-') > 9) {
+        runCatching { return Instant.parse(s).toEpochMilli() }
+        runCatching {
+            return OffsetDateTime.parse(s, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant().toEpochMilli()
+        }
+    }
+
+    for (fmt in localInputFormats) {
+        runCatching {
+            return LocalDateTime.parse(s, fmt).atZone(zoneId).toInstant().toEpochMilli()
+        }
+    }
+
+    return null
+}
+
 fun LocalDateTime.toUiDateTime(mode: DateFormatMode): String =
     this.format(outputFormatter(mode))
 

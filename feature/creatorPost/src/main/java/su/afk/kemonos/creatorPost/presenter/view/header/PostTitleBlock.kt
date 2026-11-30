@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.AccountBox
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,6 +43,8 @@ internal fun PostTitleBlock(
     showAttachmentsAction: Boolean,
     onShowAttachmentsClick: () -> Unit,
     onDownloadAllClick: () -> Unit,
+    showSendToPikPakAction: Boolean,
+    onSendToPikPakClick: () -> Unit,
     onShareClick: () -> Unit,
     onCopyOriginalClick: () -> Unit,
     showCreatorBannerAction: Boolean,
@@ -115,6 +118,22 @@ internal fun PostTitleBlock(
                         onDownloadAllClick()
                     }
                 )
+
+                if (showSendToPikPakAction) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.pikpak_send_post)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudUpload,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSendToPikPakClick()
+                        }
+                    )
+                }
 
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.copy_original_text)) },

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pikpak_title">PikPak</string>
+
+    <string name="pikpak_account_title">Аккаунт</string>
+    <string name="pikpak_account_connected">Подключён</string>
+    <string name="pikpak_quota_format">Занято %1$s из %2$s</string>
+    <string name="pikpak_sign_in">Подключить</string>
+    <string name="pikpak_sign_out">Отключить</string>
+
+    <string name="pikpak_sign_in_mode_token">Refresh-токен</string>
+    <string name="pikpak_sign_in_mode_password">Логин и пароль</string>
+    <string name="pikpak_refresh_token_label">Refresh-токен</string>
+    <string name="pikpak_refresh_token_hint">Вставьте refresh-токен из клиента PikPak, где вы уже вошли. Этот способ не требует проверки captcha.</string>
+    <string name="pikpak_login_label">Почта</string>
+    <string name="pikpak_password_label">Пароль</string>
+
+    <string name="pikpak_error_invalid_credentials">PikPak отклонил эти данные.</string>
+    <string name="pikpak_error_captcha_required">PikPak запросил проверку captcha, которую приложение пройти не может. Подключитесь через refresh-токен.</string>
+    <string name="pikpak_error_unknown">Не удалось подключиться к PikPak.</string>
+
+    <string name="pikpak_settings_title">Переносы</string>
+    <string name="pikpak_setting_enabled_title">Отправлять посты в PikPak</string>
+    <string name="pikpak_setting_enabled_subtitle">Показывает действие переноса на экране поста.</string>
+    <string name="pikpak_setting_keep_local_title">Оставлять локальную копию</string>
+    <string name="pikpak_setting_keep_local_subtitle">Файлы остаются в «Загрузках». Выключено — копия удаляется сразу после отправки.</string>
+    <string name="pikpak_setting_wifi_only_title">Только по Wi-Fi</string>
+    <string name="pikpak_setting_wifi_only_subtitle">Переносы ждут безлимитную сеть.</string>
+    <string name="pikpak_setting_folder_per_post_title">Папка на пост</string>
+    <string name="pikpak_setting_folder_per_post_subtitle">Повторяет папки автора и поста в облаке.</string>
+    <string name="pikpak_setting_remote_root_label">Корневая папка</string>
+    <string name="pikpak_setting_remote_root_save">Сохранить</string>
+
+    <string name="pikpak_filter_all">Все</string>
+    <string name="pikpak_filter_active">Активные</string>
+    <string name="pikpak_filter_queued">В очереди</string>
+    <string name="pikpak_filter_done">Готово</string>
+    <string name="pikpak_filter_failed">Ошибки</string>
+
+    <string name="pikpak_status_queued">В очереди</string>
+    <string name="pikpak_status_downloading">Скачивается</string>
+    <string name="pikpak_status_downloaded">Скачан</string>
+    <string name="pikpak_status_uploading">Отправляется</string>
+    <string name="pikpak_status_done">Готово</string>
+    <string name="pikpak_status_failed">Ошибка</string>
+    <string name="pikpak_status_canceled">Отменён</string>
+    <string name="pikpak_status_instant">уже был в PikPak</string>
+
+    <string name="pikpak_transfers_empty">Переносов пока нет.</string>
+
+    <string name="pikpak_action_cancel">Отменить</string>
+    <string name="pikpak_action_retry">Повторить</string>
+    <string name="pikpak_action_delete">Убрать</string>
+    <string name="pikpak_action_retry_all">Повторить все неудачные</string>
+    <string name="pikpak_action_clear_finished">Очистить завершённые</string>
+    <string name="pikpak_action_repair">Перезалить пропавшие</string>
+
+    <string name="pikpak_notification_channel">Переносы в PikPak</string>
+    <string name="pikpak_notification_title">Отправка в PikPak</string>
+    <string name="pikpak_failures_title">Не удалось забрать постов: %1$d</string>
+    <string name="pikpak_failures_hint">Источник вернул ошибку на все их файлы. Нажмите, чтобы посмотреть.</string>
+    <string name="pikpak_failures_clear">Очистить список</string>
+    <string name="pikpak_packed_title">Архивы остались запакованными (%1$d)</string>
+    <string name="pikpak_packed_hint">Пароль подобрать не удалось, и архив уехал как есть. Повтор возьмёт эти посты заново — уже нынешним подбором.</string>
+    <string name="pikpak_packed_entry">%1$s — перебрано паролей: %2$d</string>
+    <string name="pikpak_packed_retry">Взять посты заново</string>
+    <string name="pikpak_packed_clear">Забыть список</string>
+</resources>

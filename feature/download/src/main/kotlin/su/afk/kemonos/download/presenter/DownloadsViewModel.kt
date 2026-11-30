@@ -11,6 +11,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import su.afk.kemonos.download.api.IArchivePasswordRetry
+import su.afk.kemonos.download.api.IBulkDownloadCanceller
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
 import su.afk.kemonos.download.domain.usecase.DeleteDownloadUseCase
 import su.afk.kemonos.download.domain.usecase.DeleteDownloadsUseCase
@@ -50,6 +52,8 @@ internal class DownloadsViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     override val errorHandler: IErrorHandlerUseCase,
     override val retryStorage: RetryStorage,
+    private val archiveRetries: Set<@JvmSuppressWildcards IArchivePasswordRetry>,
+    private val bulkCancellers: Set<@JvmSuppressWildcards IBulkDownloadCanceller>,
 ) : BaseViewModel<DownloadsState.State, DownloadsState.Event, UiEffect>(savedStateHandle) {
     private val refreshMutex = Mutex()
     private val speedMap = mutableMapOf<Long, SpeedPoint>()
@@ -74,8 +78,10 @@ internal class DownloadsViewModel @Inject constructor(
             DownloadsState.Event.RestartAllDownloads -> restartAllDownloads()
             DownloadsState.Event.StopAllDownloads -> stopAllDownloads()
             DownloadsState.Event.CancelAllDownloads -> cancelAllDownloads()
+            DownloadsState.Event.ClearFailedDownloads -> clearFailedDownloads()
             is DownloadsState.Event.DeleteDownload -> deleteDownload(event.downloadId)
             DownloadsState.Event.DeleteCompletedDownloads -> deleteCompletedDownloads()
+            is DownloadsState.Event.SubmitArchivePassword -> submitArchivePassword(event.downloadId, event.password)
         }
     }
 
@@ -172,6 +178,12 @@ internal class DownloadsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Останавливает всю активную очередь.
+     *
+     * Массовая загрузка автора ставит сотни файлов, и снимать их по одному
+     * бессмысленно: список к этому моменту уже длиннее экрана.
+     */
     private fun stopAllDownloads() {
         viewModelScope.launch {
             val activeDownloads = activeTrackedDownloads()
@@ -190,19 +202,46 @@ internal class DownloadsViewModel @Inject constructor(
 
     private fun cancelAllDownloads() {
         viewModelScope.launch {
-            val activeDownloads = activeTrackedDownloads()
-            if (activeDownloads.isEmpty()) return@launch
-
-            cancelDownloadsUseCase(activeDownloads)
+            bulkCancellers.forEach { runCatching { it.cancelQueuedWork() } }
+            val targets = refreshMutex.withLock { cancellableDownloads() }
+            if (targets.isNotEmpty()) {
+                bulkCancellers.forEach { runCatching { it.forgetUrls(targets.map { item -> item.url }) } }
+                cancelDownloadsUseCase(targets)
+            }
             refreshMutex.withLock {
-                activeDownloads.forEach { downloadId ->
-                    speedMap.remove(downloadId.downloadId)
-                    lastSnapshots.remove(downloadId.downloadId)
+                targets.forEach { download ->
+                    speedMap.remove(download.downloadId)
+                    lastSnapshots.remove(download.downloadId)
                 }
                 refreshInternal(onlyActive = false)
             }
         }
     }
+
+    private fun clearFailedDownloads() {
+        viewModelScope.launch {
+            val failed = refreshMutex.withLock {
+                currentState.items
+                    .filter { it.status == DownloadManager.STATUS_FAILED }
+                    .mapNotNull { trackedById[it.downloadId] }
+            }
+            if (failed.isEmpty()) return@launch
+            bulkCancellers.forEach { runCatching { it.forgetUrls(failed.map { it.url }) } }
+            cancelDownloadsUseCase(failed)
+            refreshMutex.withLock {
+                failed.forEach { download ->
+                    speedMap.remove(download.downloadId)
+                    lastSnapshots.remove(download.downloadId)
+                }
+                refreshInternal(onlyActive = false)
+            }
+        }
+    }
+
+    private fun cancellableDownloads(): List<TrackedDownload> =
+        currentState.items
+            .filter { it.status != DownloadManager.STATUS_SUCCESSFUL }
+            .mapNotNull { trackedById[it.downloadId] }
 
     private suspend fun activeTrackedDownloads(): List<TrackedDownload> = refreshMutex.withLock {
         currentState.items
@@ -300,6 +339,13 @@ internal class DownloadsViewModel @Inject constructor(
                 items = uiItems,
                 lastUpdatedMs = nowMs,
             )
+        }
+    }
+
+    private fun submitArchivePassword(downloadId: Long, password: String) {
+        viewModelScope.launch {
+            archiveRetries.forEach { runCatching { it.retry(downloadId, password) } }
+            refreshAllNow()
         }
     }
 

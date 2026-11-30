@@ -49,6 +49,9 @@ internal class CreatorPostState {
         val shareInProgress: Boolean,
         val shareBytesRead: Long,
         val shareTotalBytes: Long,
+
+        /** Аккаунт PikPak подключён и перенос включён в настройках. */
+        val pikPakReady: Boolean,
     ) : UiState {
         companion object {
             fun default() = State(
@@ -78,6 +81,7 @@ internal class CreatorPostState {
                 shareInProgress = false,
                 shareBytesRead = 0L,
                 shareTotalBytes = 0L,
+                pikPakReady = false,
             )
         }
     }
@@ -99,6 +103,7 @@ internal class CreatorPostState {
 
         data class Download(val url: String, val fileName: String?) : Event
         data object DownloadAllClicked : Event
+        data object SendToPikPakClicked : Event
 
         data class VideoInfoRequested(val server: String, val path: String) : Event
         data class AudioInfoRequested(val server: String?, val path: String) : Event
@@ -125,6 +130,9 @@ internal class CreatorPostState {
         ) : Effect
 
         data class DownloadToast(val fileName: String) : Effect
+
+        /** Текст подбирает экран: сколько файлов реально встало в очередь PikPak. */
+        data class PikPakEnqueued(val enqueued: Int) : Effect
 
         data class OpenAudio(val url: String, val name: String?, val mime: String) : Effect
     }

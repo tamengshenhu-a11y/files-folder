@@ -10,6 +10,7 @@ dependencies {
     implementation(libs.bundles.serialization.json)
 
     implementation(project(":core:navigation"))
+    implementation(project(":core:model"))
     implementation(project(":core:preferences"))
     implementation(project(":core:ui"))
     implementation(project(":core:error"))

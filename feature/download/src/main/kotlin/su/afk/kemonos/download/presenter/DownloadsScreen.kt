@@ -34,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -44,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +82,9 @@ internal fun DownloadsScreen(
     val filteredItems = state.items.filter { state.selectedFilter.matches(it.status) }
     val canRestartAll = state.items.any { it.isRestartable }
     val canDeleteCompleted = state.items.any { it.status == DownloadManager.STATUS_SUCCESSFUL }
+    val canClearFailed = state.items.any { it.status == DownloadManager.STATUS_FAILED }
     val activeDownloadCount = state.items.count { it.status.isActiveDownloadStatus() }
+    val cancellableCount = state.items.count { it.status != DownloadManager.STATUS_SUCCESSFUL }
     var showCancelAllDialog by remember { mutableStateOf(false) }
 
     BaseScreen(
@@ -95,10 +100,12 @@ internal fun DownloadsScreen(
                     canRestartAll = canRestartAll,
                     canDeleteCompleted = canDeleteCompleted,
                     canStopAll = activeDownloadCount > 0,
-                    canCancelAll = activeDownloadCount > 0,
+                    canCancelAll = cancellableCount > 0,
+                    canClearFailed = canClearFailed,
                     onRestartAll = { onEvent(DownloadsState.Event.RestartAllDownloads) },
-                    onDeleteCompleted = { onEvent(DownloadsState.Event.DeleteCompletedDownloads) },
                     onStopAll = { onEvent(DownloadsState.Event.StopAllDownloads) },
+                    onDeleteCompleted = { onEvent(DownloadsState.Event.DeleteCompletedDownloads) },
+                    onClearFailed = { onEvent(DownloadsState.Event.ClearFailedDownloads) },
                     onCancelAll = { showCancelAllDialog = true },
                 )
             }
@@ -143,6 +150,9 @@ internal fun DownloadsScreen(
                         onStop = { onEvent(DownloadsState.Event.StopDownload(item.downloadId)) },
                         onRestart = { onEvent(DownloadsState.Event.RestartDownload(item.downloadId)) },
                         onDelete = { onEvent(DownloadsState.Event.DeleteDownload(item.downloadId)) },
+                        onPassword = { password ->
+                            onEvent(DownloadsState.Event.SubmitArchivePassword(item.downloadId, password))
+                        },
                     )
                 }
             }
@@ -153,7 +163,7 @@ internal fun DownloadsScreen(
         AlertDialog(
             onDismissRequest = { showCancelAllDialog = false },
             title = { Text(stringResource(R.string.downloads_cancel_all_title)) },
-            text = { Text(stringResource(R.string.downloads_cancel_all_message, activeDownloadCount)) },
+            text = { Text(stringResource(R.string.downloads_cancel_all_message, cancellableCount)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -179,9 +189,11 @@ private fun DownloadsActionsMenu(
     canDeleteCompleted: Boolean,
     canStopAll: Boolean,
     canCancelAll: Boolean,
+    canClearFailed: Boolean,
     onRestartAll: () -> Unit,
-    onDeleteCompleted: () -> Unit,
     onStopAll: () -> Unit,
+    onDeleteCompleted: () -> Unit,
+    onClearFailed: () -> Unit,
     onCancelAll: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -227,6 +239,20 @@ private fun DownloadsActionsMenu(
                 onClick = {
                     expanded = false
                     onRestartAll()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(text = stringResource(R.string.downloads_action_clear_failed)) },
+                enabled = canClearFailed,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onClearFailed()
                 },
             )
             DropdownMenuItem(
@@ -280,6 +306,29 @@ private fun DownloadStatusFilter.toLabel(): String = when (this) {
     DownloadStatusFilter.STOPPED -> stringResource(R.string.downloads_filter_stopped)
 }
 
+@Composable
+private fun PasswordNeededRow(onSubmit: (String) -> Unit) {
+    var password by rememberSaveable { mutableStateOf("") }
+    Text(
+        text = stringResource(R.string.downloads_password_needed),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+    )
+    OutlinedTextField(
+        value = password,
+        onValueChange = { password = it },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(stringResource(R.string.downloads_password_label)) },
+    )
+    TextButton(
+        onClick = { if (password.isNotBlank()) onSubmit(password) },
+        enabled = password.isNotBlank(),
+    ) {
+        Text(stringResource(R.string.downloads_password_retry))
+    }
+}
+
 private fun Int.isActiveDownloadStatus(): Boolean =
     this == DownloadManager.STATUS_PENDING ||
             this == DownloadManager.STATUS_RUNNING ||
@@ -292,6 +341,7 @@ private fun DownloadItemCard(
     onStop: () -> Unit,
     onRestart: () -> Unit,
     onDelete: () -> Unit,
+    onPassword: (String) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -317,6 +367,10 @@ private fun DownloadItemCard(
                 enabled = true,
                 label = { Text(text = item.status.toStatusLabel()) },
             )
+
+            if (item.note?.startsWith("password-needed:") == true) {
+                PasswordNeededRow(onSubmit = onPassword)
+            }
 
             val reasonLabel = item.status.toReasonLabel(item.reasonCode)
             if (reasonLabel != null) {
@@ -412,38 +466,33 @@ private fun DownloadItemCard(
             }
             HorizontalDivider(modifier = Modifier.padding(top = 2.dp))
             if (!isCompleted) {
-                val isActive =
-                    item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING
-                if (isStopped) {
-                    FilledTonalButton(
+                when {
+                    item.isRestartable && !item.isStoppable -> FilledTonalButton(
                         onClick = onRestart,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(text = stringResource(R.string.downloads_action_restart))
                     }
-                } else {
-                    Row(
+                    item.isStoppable && item.isRestartable -> Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = onStop,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            ),
-                            modifier = if (isActive) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                        ) {
+                        OutlinedButton(onClick = onStop, modifier = Modifier.weight(1f)) {
                             Text(text = stringResource(R.string.downloads_action_stop))
                         }
-                        if (!isActive) {
-                            OutlinedButton(
-                                onClick = onRestart,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(text = stringResource(R.string.downloads_action_restart))
-                            }
+                        FilledTonalButton(onClick = onRestart, modifier = Modifier.weight(1f)) {
+                            Text(text = stringResource(R.string.downloads_action_restart))
                         }
+                    }
+                    item.isStoppable -> Button(
+                        onClick = onStop,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(R.string.downloads_action_stop))
                     }
                 }
             }
@@ -600,6 +649,8 @@ private fun Int.toReasonLabel(reason: Int?): String? {
             DownloadManager.ERROR_TOO_MANY_REDIRECTS -> stringResource(R.string.downloads_reason_too_many_redirects)
             DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> stringResource(R.string.downloads_reason_unhandled_http_code)
             DownloadManager.ERROR_UNKNOWN -> stringResource(R.string.downloads_reason_unknown_error)
+            404 -> stringResource(R.string.downloads_reason_not_found)
+            in 400..599 -> stringResource(R.string.downloads_reason_http, reason)
             else -> stringResource(R.string.downloads_reason_error_code, reason)
         }
 

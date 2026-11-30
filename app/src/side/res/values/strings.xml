@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Иначе два одинаковых значка в ящике приложений не различить. -->
+    <string name="app_name">Kemonos side</string>
+</resources>

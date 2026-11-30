@@ -80,16 +80,22 @@ internal fun SiteAccountCard(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = stringResource(
-                        R.string.profile_account_logged_in_date,
-                        login.createdAt.toUiDateTime(dateMode),
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                /**
+                 * Дата регистрации есть не у всех источников: вход через HTML-форму
+                 * отдаёт только сессию, а эндпоинта профиля у таких сайтов нет.
+                 */
+                if (login.createdAt.isNotBlank()) {
+                    Text(
+                        text = stringResource(
+                            R.string.profile_account_logged_in_date,
+                            login.createdAt.toUiDateTime(dateMode),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 OutlinedButton(
                     onClick = onLogoutClick,

@@ -35,6 +35,7 @@ internal class GetFavoriteArtistsPagingUseCase @Inject constructor(
                     query = query.trim(),
                     sort = sort,
                     ascending = ascending,
+                    changes = store.observeFavoriteArtistsChanges(site),
                 )
             }
         ).flow

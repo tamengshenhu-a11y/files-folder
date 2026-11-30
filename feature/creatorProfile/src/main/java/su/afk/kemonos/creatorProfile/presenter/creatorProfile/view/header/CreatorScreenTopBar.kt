@@ -30,6 +30,12 @@ internal fun CreatorScreenTopBar(
     onOpenPlatform: (String) -> Unit,
     isInBlacklist: Boolean,
     onToggleBlacklist: () -> Unit,
+    bulkDownloadInProgress: Boolean,
+    downloadsActive: Boolean,
+    onDownloadAllPosts: () -> Unit,
+    onStopAllDownloads: () -> Unit,
+    onAbortBulkDownload: () -> Unit,
+    onAbortEverything: () -> Unit,
 ) {
     val extrasVisible by remember(scrollBehavior) {
         derivedStateOf {
@@ -62,6 +68,12 @@ internal fun CreatorScreenTopBar(
                     onOpenPlatform = onOpenPlatform,
                     isInBlacklist = isInBlacklist,
                     onToggleBlacklist = onToggleBlacklist,
+                    bulkDownloadInProgress = bulkDownloadInProgress,
+                    downloadsActive = downloadsActive,
+                    onDownloadAllPosts = onDownloadAllPosts,
+                    onStopAllDownloads = onStopAllDownloads,
+                    onAbortBulkDownload = onAbortBulkDownload,
+                    onAbortEverything = onAbortEverything,
                 )
             }
         )
@@ -92,6 +104,12 @@ private fun CreatorTopBarActions(
     onOpenPlatform: (String) -> Unit,
     isInBlacklist: Boolean,
     onToggleBlacklist: () -> Unit,
+    bulkDownloadInProgress: Boolean,
+    downloadsActive: Boolean,
+    onDownloadAllPosts: () -> Unit,
+    onStopAllDownloads: () -> Unit,
+    onAbortBulkDownload: () -> Unit,
+    onAbortEverything: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -127,7 +145,25 @@ private fun CreatorTopBarActions(
         onToggleBlacklist = {
             expanded = false
             onToggleBlacklist()
-        }
+        },
+        bulkDownloadInProgress = bulkDownloadInProgress,
+        downloadsActive = downloadsActive,
+        onDownloadAllPosts = {
+            expanded = false
+            onDownloadAllPosts()
+        },
+        onStopAllDownloads = {
+            expanded = false
+            onStopAllDownloads()
+        },
+        onAbortBulkDownload = {
+            expanded = false
+            onAbortBulkDownload()
+        },
+        onAbortEverything = {
+            expanded = false
+            onAbortEverything()
+        },
     )
 }
 
@@ -142,6 +178,12 @@ private fun CreatorTopBarMenu(
     onOpenPlatform: (String) -> Unit,
     isInBlacklist: Boolean,
     onToggleBlacklist: () -> Unit,
+    bulkDownloadInProgress: Boolean,
+    downloadsActive: Boolean,
+    onDownloadAllPosts: () -> Unit,
+    onStopAllDownloads: () -> Unit,
+    onAbortBulkDownload: () -> Unit,
+    onAbortEverything: () -> Unit,
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -157,6 +199,63 @@ private fun CreatorTopBarMenu(
             },
             onClick = onShare
         )
+
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.download_all_posts)) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = null
+                )
+            },
+            /** Пока идёт обход ленты, второй запуск только удвоит работу. */
+            enabled = !bulkDownloadInProgress,
+            onClick = onDownloadAllPosts
+        )
+
+        /**
+         * Остановка показывается только когда есть что останавливать:
+         * в покое это были бы два неработающих пункта в меню.
+         */
+        if (downloadsActive) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.download_all_posts_stop)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = null
+                    )
+                },
+                onClick = onStopAllDownloads
+            )
+        }
+
+        /** Жёсткий отказ доступен, пока хоть что-то идёт. */
+        if (downloadsActive || bulkDownloadInProgress) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.download_all_posts_abort_everything)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = null
+                    )
+                },
+                onClick = onAbortEverything
+            )
+        }
+
+        if (bulkDownloadInProgress) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.download_all_posts_abort)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null
+                    )
+                },
+                onClick = onAbortBulkDownload
+            )
+        }
 
         platformUrl?.let { link ->
             DropdownMenuItem(

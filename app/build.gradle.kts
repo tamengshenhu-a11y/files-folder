@@ -26,6 +26,39 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+
+            /**
+             * Отладочный apk собирается только под то железо, на котором его
+             * запускают.
+             *
+             * Библиотека переводчика весит шестнадцать мегабайт на каждую
+             * архитектуру, и четыре набора занимают больше трети apk. Три из
+             * них на устройстве не откроются ни разу: x86 нужен эмулятору, а
+             * armeabi-v7a — 32-битным телефонам.
+             *
+             * Ставится сюда, а не в defaultConfig: релиз обязан оставаться
+             * универсальным. Для запуска в эмуляторе строку надо расширить
+             * до "x86_64".
+             */
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+
+        /**
+         * Сборка «рядом», а не «вместо».
+         *
+         * Свой applicationId, поэтому ставится вторым приложением и не трогает
+         * ни установленное, ни его базу: обкатывать новое на телефоне, где
+         * лежит рабочий архив, иначе нельзя — апк заменяет апк.
+         *
+         * Всё остальное у неё отладочное: тот же ключ, те же логи.
+         */
+        create("side") {
+            initWith(getByName("debug"))
+
+            applicationIdSuffix = ".side"
+            matchingFallbacks += "debug"
         }
 
         release {
@@ -51,6 +84,16 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            /**
+             * Отладочные символы нативных библиотек в apk не нужны: они читаются
+             * по файлам символов рядом со сборкой, а не из установленного пакета.
+             */
+            keepDebugSymbols.clear()
+        }
     }
 }
 
@@ -79,7 +122,9 @@ dependencies {
     implementation(libs.bundles.navigation3)
     implementation(libs.bundles.coil)
     implementation(libs.bundles.lifecycle)
-    implementation(libs.appmetrica.analytics)
+
+    /** WorkManager конфигурируется в App: воркеры фичи PikPak инжектятся через Hilt. */
+    implementation(libs.bundles.work)
 
     implementation(project(":core:navigation"))
 
@@ -121,6 +166,9 @@ dependencies {
 
     implementation(project(":feature:download-api"))
     implementation(project(":feature:download"))
+
+    implementation(project(":feature:pikpak-api"))
+    implementation(project(":feature:pikpak"))
 
     implementation(project(":feature:main-api"))
     implementation(project(":feature:main"))

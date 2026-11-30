@@ -162,6 +162,7 @@ internal fun ProfileScreen(
             }
 
             DownloadsButton(onClick = { onEvent(Event.NavigateToDownloads) })
+            PikPakButton(onClick = { onEvent(Event.NavigateToPikPak) })
             AuthorsBlacklistButton(onClick = { onEvent(Event.NavigateToAuthorsBlacklist) })
             SettingsButton(onClick = { onEvent(Event.NavigateToSettings) })
             FaqButton(onClick = { onEvent(Event.NavigateToFaq) })

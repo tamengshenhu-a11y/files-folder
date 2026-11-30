@@ -11,6 +11,7 @@ import su.afk.kemonos.network.dto.FileDto.Companion.toDomain
 import su.afk.kemonos.network.dto.IncompleteRewardsDto.Companion.toDomain
 import su.afk.kemonos.network.dto.PollDto.Companion.toDomain
 import su.afk.kemonos.domain.models.PostDomain
+import su.afk.kemonos.utils.posts.PostTags
 
 /** Общая модель для поиск и избранного */
 data class PostUnifiedDto(
@@ -78,7 +79,7 @@ data class PostUnifiedDto(
             incompleteRewards = incompleteRewards?.toDomain(),
             poll = poll?.toDomain(),
             attachments = attachments.orEmpty().mapNotNull { it.toDomainOrNull() },
-            tags = tags.orEmpty().filterNotNull(),
+            tags = PostTags.normalize(tags.orEmpty().filterNotNull()),
             nextId = next,
             prevId = prev,
             favedSeq = favedSeq,

@@ -104,6 +104,7 @@ enum class PostsSize {
 }
 
 enum class DownloadFolderMode {
+    SITE_CREATOR,            // <site>/<creator>
     CREATOR,                 // <creator>
     CREATOR_POST_ID,         // <creator>/<postId>
     CREATOR_POST_TITLE_ID,   // <creator>/<postTitle>_<postId>
@@ -236,6 +237,29 @@ data class UiSettingModel(
     /** Вид папок для скачивания */
     val downloadFolderMode: DownloadFolderMode = DEFAULT_DOWNLOAD_FOLDER_MODE,
 
+    /**
+     * Имя папки приложения внутри Downloads.
+     *
+     * Пусто — «Kemonos», как у сборок, которые эту настройку не трогают.
+     * Отдельная сборка пишет сюда своё имя, и перезапуск загрузки попадает
+     * в ту же папку: имя читается здесь, а не передаётся в каждый вызов.
+     */
+    val downloadRootFolder: String = DEFAULT_DOWNLOAD_ROOT_FOLDER,
+
+    /**
+     * Не качать через мобильную сеть.
+     *
+     * Ложь — прежнее поведение: системный загрузчик качает и по мобильной сети.
+     */
+    val downloadWifiOnly: Boolean = false,
+
+    /**
+     * Сколько файлов качать одновременно, не больше просьбы держателя серверов.
+     *
+     * Пять — тот же потолок, что был зашит раньше.
+     */
+    val downloadConcurrency: Int = DEFAULT_DOWNLOAD_CONCURRENCY,
+
     /** Добавление префикса сервиса при скачивание
      * kemonos/<service> */
     val addServiceName: Boolean = DEFAULT_ADD_SERVICE_NAME,
@@ -312,7 +336,9 @@ data class UiSettingModel(
         const val DEFAULT_HIDE_ATTACHMENTS_BLOCK_IN_POST = false
         const val DEFAULT_EXPERIMENTAL_CALENDAR = false
 
-        val DEFAULT_DOWNLOAD_FOLDER_MODE = DownloadFolderMode.CREATOR_POST_TITLE_ID
+        val DEFAULT_DOWNLOAD_FOLDER_MODE = DownloadFolderMode.SITE_CREATOR
+        const val DEFAULT_DOWNLOAD_ROOT_FOLDER = ""
+        const val DEFAULT_DOWNLOAD_CONCURRENCY = 5
         const val DEFAULT_ADD_SERVICE_NAME = false
         const val USE_EXTERNAL_METADATA = false
         const val DEFAULT_VIDEO_PREVIEW_SERVER_URL = ""

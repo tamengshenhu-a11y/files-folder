@@ -29,6 +29,7 @@ dependencies {
     implementation(libs.bundles.retrofit)
     implementation(libs.gson)
     implementation(project(":core:model"))
+    implementation(project(":core:utils"))
 
     implementation(project(":core:auth"))
     implementation(project(":core:preferences"))

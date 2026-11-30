@@ -87,6 +87,7 @@ internal fun DownloadFolderModeRow(
 }
 
 private fun buildDownloadFolderExamples(addServiceName: Boolean): Map<DownloadFolderMode, PathExample> {
+    val site = "kemono"
     val service = "patreon"
     val creator = "SomeCreator"
     val postId = "146317720"
@@ -105,6 +106,11 @@ private fun buildDownloadFolderExamples(addServiceName: Boolean): Map<DownloadFo
     val titleId = "${normalizedTitle}_${postId}"
 
     return mapOf(
+        DownloadFolderMode.SITE_CREATOR to PathExample(
+            /** Префикс сервиса в этой раскладке не участвует: сайт уже первым сегментом. */
+            template = "<site>/<creator>/",
+            example = "$site/$creator/"
+        ),
         DownloadFolderMode.CREATOR to PathExample(
             template = templateJoin("<creator>") + "/",
             example = exampleJoin(creator) + "/"

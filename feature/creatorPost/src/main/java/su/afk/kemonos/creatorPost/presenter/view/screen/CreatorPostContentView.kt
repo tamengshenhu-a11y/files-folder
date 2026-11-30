@@ -148,6 +148,8 @@ internal fun CreatorPostContentView(
                     showAttachmentsAction = hasAttachments && shouldHideAttachmentsBlock,
                     onShowAttachmentsClick = onShowHiddenAttachmentsBlock,
                     onDownloadAllClick = { onEvent(Event.DownloadAllClicked) },
+                    showSendToPikPakAction = state.pikPakReady,
+                    onSendToPikPakClick = { onEvent(Event.SendToPikPakClicked) },
                     onShareClick = { onEvent(Event.CopyPostLinkClicked) },
                     onCopyOriginalClick = { onCopyOriginalText(post.content.orEmpty()) },
                     showCreatorBannerAction = !state.showBarCreator,

@@ -35,6 +35,26 @@ enum class MediaUrlScheme {
 }
 
 /**
+ * Как источник принимает вход.
+ *
+ * Сессия в обоих случаях приходит одной и той же кукой `session`,
+ * различается только способ её получить.
+ */
+enum class LoginStyle {
+    /** kemono/coomer: POST /api/v1/authentication/login с JSON-телом. */
+    JSON_API,
+
+    /**
+     * pawchive: обычная HTML-форма POST /account/login.
+     *
+     * REST-эндпоинта аутентификации у источника нет (404), но остальные
+     * авторизованные ручки (/api/v1/account/favorites и запись избранного)
+     * работают так же, как у kemono.
+     */
+    HTML_FORM,
+}
+
+/**
  * Что источник умеет.
  *
  * Заменяет разбросанные проверки вида `if (site == SelectedSite.P)`: компилятор
@@ -110,6 +130,9 @@ data class SiteSpec(
     val capabilities: SiteCapabilities,
 
     val mediaUrlScheme: MediaUrlScheme,
+
+    /** Способ входа. Имеет смысл только при [SiteCapabilities.auth]. */
+    val loginStyle: LoginStyle = LoginStyle.JSON_API,
 
     /**
      * Самодостаточный источник: сам обслуживает все свои сервисы.
@@ -205,8 +228,9 @@ object SiteCatalog {
                 creatorImageHost = CreatorImageHost.ROOT,
             ),
             mediaUrlScheme = MediaUrlScheme.DATA_PREFIXED,
+            loginStyle = LoginStyle.HTML_FORM,
             capabilities = SiteCapabilities(
-                auth = false,
+                auth = true,
                 tags = false,
                 dms = false,
                 popularPosts = true,
@@ -276,4 +300,5 @@ val SelectedSite.displayName: String get() = spec.displayName
 val SelectedSite.defaultApiUrl: String get() = spec.defaultApiUrl
 val SelectedSite.capabilities: SiteCapabilities get() = spec.capabilities
 val SelectedSite.mediaUrlScheme: MediaUrlScheme get() = spec.mediaUrlScheme
+val SelectedSite.loginStyle: LoginStyle get() = spec.loginStyle
 val SelectedSite.knownServices: Set<String> get() = spec.knownServices

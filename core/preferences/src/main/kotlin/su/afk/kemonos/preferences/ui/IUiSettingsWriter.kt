@@ -113,6 +113,22 @@ interface IUiSettingsWriter {
     /** Добавлять префикс сервиса при скачивании */
     suspend fun setAddServiceName(value: Boolean)
 
+    /**
+     * Корневая папка внутри Downloads.
+     *
+     * Пустая строка оставляет историческое имя «Kemonos».
+     */
+    suspend fun setDownloadRootFolder(value: String)
+
+    /** Качать только по Wi-Fi. Ложь оставляет загрузку и по мобильной сети. */
+    suspend fun setDownloadWifiOnly(value: Boolean)
+
+    /**
+     * Одновременных загрузок. Значение приводится к 1…5:
+     * больше держатель файловых серверов просил не делать.
+     */
+    suspend fun setDownloadConcurrency(value: Int)
+
     /** Использовать внешнее хранилище метадатнных */
     suspend fun setUseExternalMetaData(value: Boolean)
 

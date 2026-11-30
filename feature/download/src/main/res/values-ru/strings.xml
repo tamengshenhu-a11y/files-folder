@@ -27,6 +27,8 @@
     <string name="downloads_reason_unhandled_http_code">Неподдерживаемый HTTP-код</string>
     <string name="downloads_reason_unknown_error">Неизвестная ошибка</string>
     <string name="downloads_reason_error_code">Ошибка %1$d</string>
+    <string name="downloads_reason_not_found">Не найден (404). Сам этот файл больше не повторяется.</string>
+    <string name="downloads_reason_http">HTTP %1$d</string>
     <string name="downloads_reason_queued_for_wifi">Ожидает Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Ожидание сети</string>
     <string name="downloads_reason_waiting_to_retry">Ожидание повтора</string>
@@ -40,11 +42,15 @@
     <string name="downloads_action_restart">Перезапуск</string>
     <string name="downloads_action_restart_all">Перезапустить все</string>
     <string name="downloads_action_stop_all">Остановить все</string>
+    <string name="downloads_action_clear_failed">Убрать ошибочные</string>
     <string name="downloads_action_cancel_all">Отменить все</string>
-    <string name="downloads_cancel_all_title">Отменить активные загрузки?</string>
-    <string name="downloads_cancel_all_message">Будет отменено и удалено из Kemonos активных загрузок: %1$d.</string>
+    <string name="downloads_cancel_all_title">Отменить загрузки?</string>
+    <string name="downloads_cancel_all_message">Будет отменено и удалено из Kemonos загрузок: %1$d. Сами они не начнутся снова.</string>
     <string name="downloads_action_cancel_dismiss">Отмена</string>
     <string name="downloads_action_delete">Удалить</string>
     <string name="downloads_action_delete_completed">Удалить все завершенные загрузки</string>
     <string name="downloads_actions">Действия загрузок</string>
+    <string name="downloads_password_needed">Нужен пароль. Архив остался на устройстве.</string>
+    <string name="downloads_password_label">Пароль архива</string>
+    <string name="downloads_password_retry">Распаковать</string>
 </resources>

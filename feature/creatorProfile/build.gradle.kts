@@ -13,6 +13,10 @@ dependencies {
     implementation(libs.bundles.retrofit)
     implementation(libs.bundles.paging)
     implementation(libs.bundles.coil)
+    implementation(libs.bundles.datastore)
+
+    implementation(libs.bundles.work)
+    ksp(libs.androidx.hilt.compiler)
 
     implementation(project(":core:navigation"))
     implementation(project(":core:model"))
@@ -31,4 +35,5 @@ dependencies {
     implementation(project(":feature:creatorPost-api"))
     implementation(project(":feature:commonScreen-api"))
     implementation(project(":feature:download-api"))
+    implementation(project(":feature:pikpak-api"))
 }

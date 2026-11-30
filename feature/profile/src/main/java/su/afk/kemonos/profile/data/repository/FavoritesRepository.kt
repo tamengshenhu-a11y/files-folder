@@ -1,6 +1,7 @@
 package su.afk.kemonos.profile.data.repository
 
 import su.afk.kemonos.auth.IsAuthSiteUseCase
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import su.afk.kemonos.network.dto.PostUnifiedDto.Companion.toDomain
 import su.afk.kemonos.domain.SelectedSite
@@ -26,6 +27,9 @@ internal class FavoritesRepository @Inject constructor(
     private val localLikedArtistsStore: IStoreLocalLikedArtistsRepository,
     private val isAuthSiteUseCase: IsAuthSiteUseCase,
 ) : IFavoritesRepository {
+
+    override fun observeFavoriteArtistsChanges(site: SelectedSite): Flow<Unit> =
+        artistsStore.observeChanges(site)
 
     private suspend fun isAuthorized(site: SelectedSite): Boolean {
         return isAuthSiteUseCase(site).first()

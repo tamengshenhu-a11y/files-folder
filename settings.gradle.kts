@@ -27,6 +27,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "Kemonos"
 include(":app")
+include(":app-lite")
+include(":app-pawchive")
 
 include(":feature:commonScreen-api")
 include(":feature:commonScreen")
@@ -66,6 +68,9 @@ include(":feature:appUpdate")
 
 include(":feature:download-api")
 include(":feature:download")
+
+include(":feature:pikpak-api")
+include(":feature:pikpak")
 
 include(":feature:main-api")
 include(":feature:main")

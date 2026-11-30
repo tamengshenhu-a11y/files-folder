@@ -90,6 +90,14 @@ class NavigationManager(
         else backStack += dest
     }
 
+    /**
+     * Есть ли куда возвращаться.
+     *
+     * Корень таба открыт сам по себе — стрелка «назад» на нём была бы кнопкой,
+     * которая ничего не делает.
+     */
+    val canGoBack: Boolean get() = backStack.size > 1
+
     fun back() {
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
     }

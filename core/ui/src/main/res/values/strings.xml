@@ -168,6 +168,42 @@
     <string name="collapse">Collapse</string>
     <string name="download">Download</string>
     <string name="download_all">Download all</string>
+    <string name="download_all_posts">Download all posts</string>
+    <string name="download_all_posts_stop">Stop all downloads</string>
+    <string name="download_all_posts_abort">Abort collecting posts</string>
+    <string name="download_all_posts_abort_everything">Cancel everything</string>
+    <string name="bulk_download_aborted">All work cancelled</string>
+    <string name="bulk_download_zip_title">Archives in this download</string>
+    <string name="bulk_download_zip_subtitle">Choose once: it applies to every post of this creator.</string>
+    <string name="bulk_download_zip_flat">Unpack next to the other files</string>
+    <string name="bulk_download_tags_title">Only these tags</string>
+    <string name="bulk_download_tags_subtitle">Nothing selected means every post.</string>
+    <string name="bulk_download_tags_confirm">Download %1$d tags</string>
+    <string name="bulk_download_zip_folders">Unpack into a folder per archive</string>
+    <string name="bulk_download_resumed">Resumed %1$d downloads</string>
+    <string name="bulk_download_stop_all">Stop all downloads</string>
+    <string name="bulk_download_long_press_title">Bulk download</string>
+    <string name="bulk_download_long_press_text">Download every post by %1$s?</string>
+    <string name="bulk_download_long_press_confirm">Start</string>
+    <string name="bulk_download_long_press_cancel">Cancel</string>
+    <string name="bulk_queue_notification_title">Bulk download</string>
+    <string name="bulk_queue_notification_text">%1$s · %2$d waiting</string>
+    <string name="bulk_queue_notification_channel">Bulk download queue</string>
+    <string name="bulk_download_queue_title">Queued creators (%1$d)</string>
+    <string name="bulk_download_queue_show">Show every queued creator</string>
+    <string name="bulk_download_queue_hide">Hide the queue</string>
+    <string name="bulk_download_queue_downloading">downloading now</string>
+    <string name="bulk_download_cancel_title">Remove from the queue</string>
+    <string name="bulk_download_cancel_text">Take %1$s out of the bulk download queue?</string>
+    <string name="bulk_download_cancel_running">%1$s is downloading right now. Taking it out of the queue does not stop the download already under way — use "Stop all downloads" for that.</string>
+    <string name="bulk_download_cancel_confirm">Remove</string>
+    <string name="bulk_download_cancel_dismiss">Keep</string>
+    <string name="bulk_download_reserved">Queued for bulk download</string>
+    <string name="bulk_download_already_queued">Already in the queue</string>
+    <string name="bulk_download_stopped">Downloads stopped</string>
+    <string name="bulk_download_queued">Queued %2$d files from %1$d posts</string>
+    <string name="bulk_download_queued_pikpak">Queued %2$d files from %1$d posts for PikPak</string>
+    <string name="bulk_download_empty">Nothing to download for this creator</string>
     <string name="more_actions">More actions</string>
     <string name="show_creator_banner">Show creator banner</string>
 
@@ -236,13 +272,13 @@
     <string name="settings_faq_title">FAQ</string>
 
     <string name="settings_faq_q1_title">
-        Why there is no option to download all creator posts and videos?
+        How do I download every post of a creator?
     </string>
 
     <string name="settings_faq_q1_body">
-        Bulk downloading creates a very high load on content hosting sites, which slows down online viewing and causes
-        large delays.
-        You can still download content manually from each post if needed.
+        The creator menu has \"Download all posts\": it walks the whole feed and queues every file.
+        Keep in mind that bulk downloading puts a very high load on the content hosts, which slows online viewing
+        down for everyone, so use it deliberately rather than on every creator you open.
     </string>
     <string name="settings_faq_q2_title">
         Do you have a built-in video player?
@@ -269,4 +305,15 @@
     <string name="random_creators_title">Random creators</string>
     <string name="creators_title">Creators</string>
     <string name="main_api_site_url_label">%1$s API URL</string>
+
+    <string name="pikpak_send_post">Send to PikPak</string>
+    <string name="pikpak_enqueued_format">Queued for PikPak: %1$d</string>
+    <string name="pikpak_enqueued_nothing">Everything from this post is already queued.</string>
+    <string name="profile_pikpak">PikPak</string>
+    <string name="favorites_reserve_all_pending">Queue every creator with pending posts</string>
+    <string name="bulk_download_phase_checking">checking what is already uploaded</string>
+    <string name="bulk_download_phase_reading">reading the post list</string>
+    <string name="bulk_download_phase_unpacking">opening archives in the cloud</string>
+    <string name="bulk_download_from_scratch">Start again from the beginning</string>
+    <string name="bulk_download_from_scratch_hint">Ignores what is recorded as uploaded and looks at every post again. For archives that stayed packed before this was tracked.</string>
 </resources>

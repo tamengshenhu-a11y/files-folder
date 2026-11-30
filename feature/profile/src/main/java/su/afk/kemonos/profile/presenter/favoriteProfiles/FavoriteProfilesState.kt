@@ -1,5 +1,6 @@
 package su.afk.kemonos.profile.presenter.favoriteProfiles
 
+import su.afk.kemonos.creatorProfile.api.CreatorSyncStatus
 import androidx.paging.PagingData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -33,6 +34,14 @@ internal class FavoriteProfilesState {
 
         val selectedSite: SelectedSite = SelectedSite.K,
         val uiSettingModel: UiSettingModel = UiSettingModel(),
+        /** Когда каждого автора выгружали целиком; ключ — `service:id`. */
+        val syncStatuses: Map<String, CreatorSyncStatus> = emptyMap(),
+
+        /**
+         * Экран открыт из профиля, а не как корень вкладки «Избранное».
+         * В корне возвращаться некуда, и стрелка была бы пустой кнопкой.
+         */
+        val showBack: Boolean = true,
     ) : UiState
 
     sealed interface Event : UiEvent {
@@ -47,6 +56,14 @@ internal class FavoriteProfilesState {
         data object Retry : Event
 
         data class CreatorClicked(val creator: FavoriteArtist) : Event
+        /** @param fromScratch не доверять записям о выгруженном. */
+        data class CreatorLongPressed(
+            val creator: FavoriteArtist,
+            val fromScratch: Boolean = false,
+        ) : Event
+
+        /** Заявить всех авторов, у которых ещё есть незагруженное. */
+        data object ReserveAllPending : Event
     }
 
     sealed interface Effect : UiEffect

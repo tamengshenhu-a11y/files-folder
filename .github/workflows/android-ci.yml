@@ -11,6 +11,12 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
 
+    env:
+      # The hosted runner has 7 GB. A 4 GB Gradle heap plus a 2 GB metaspace
+      # and the Kotlin daemon left no room for release lint, and the runner
+      # was shut down mid-build.
+      GRADLE_OPTS: "-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -26,6 +32,11 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
+
+      - name: Fit the build into the runner
+        run: |
+          sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8/' gradle.properties
+          printf '\nkotlin.daemon.jvmargs=-Xmx1g\n' >> gradle.properties
 
       - name: Build Debug
         run: ./gradlew assembleDebug

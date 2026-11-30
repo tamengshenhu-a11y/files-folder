@@ -19,6 +19,7 @@ import su.afk.kemonos.creators.presenter.delegates.RandomListDelegate
 import su.afk.kemonos.creators.presenter.delegates.VideoInfoDomainStatusDelegate
 import su.afk.kemonos.creators.presenter.model.CreatorsFilters
 import su.afk.kemonos.domain.SelectedSite
+import su.afk.kemonos.domain.slug
 import su.afk.kemonos.domain.models.creator.CreatorsSort
 import su.afk.kemonos.domain.models.creator.FavoriteArtist
 import su.afk.kemonos.error.error.IErrorHandlerUseCase
@@ -32,6 +33,10 @@ import su.afk.kemonos.ui.presenter.baseViewModel.getSerializableState
 import su.afk.kemonos.ui.presenter.baseViewModel.setSerializableState
 import su.afk.kemonos.ui.presenter.changeSite.SiteAwareBaseViewModel
 import javax.inject.Inject
+import su.afk.kemonos.pikpak.api.BulkDownloadEntry
+import su.afk.kemonos.pikpak.api.IBulkDownloadQueue
+import su.afk.kemonos.creatorProfile.api.ICreatorSyncStatus
+import su.afk.kemonos.pikpak.api.IPikPakTransferEnqueuer
 
 @HiltViewModel
 internal class CreatorsViewModel @Inject constructor(
@@ -46,6 +51,9 @@ internal class CreatorsViewModel @Inject constructor(
     private val uiSettingsWriter: IUiSettingsWriter,
     savedStateHandle: SavedStateHandle,
     override val selectedSiteUseCase: ISelectedSiteUseCase,
+    private val bulkDownloadQueue: IBulkDownloadQueue,
+    private val syncStatus: ICreatorSyncStatus,
+    private val pikPakEnqueuer: IPikPakTransferEnqueuer,
     override val errorHandler: IErrorHandlerUseCase,
     override val retryStorage: RetryStorage,
 ) : SiteAwareBaseViewModel<State, Event, Effect>(savedStateHandle) {
@@ -203,10 +211,17 @@ internal class CreatorsViewModel @Inject constructor(
     }
 
     init {
+
         bindCreatorsPaging()
         observeUiSetting()
         observeVideoInfoDomainStatus()
         initSiteAware()
+
+        /**
+         * Строго последним: наблюдение пишет стейт, а запись до загрузки сайта
+         * выдаёт пустой стейт за восстановленный (см. createInitialState).
+         */
+        observeSyncStatuses()
     }
 
     private suspend fun initAndReloadSite(site: SelectedSite) {
@@ -282,6 +297,8 @@ internal class CreatorsViewModel @Inject constructor(
             }
 
             is Event.CreatorClicked -> onCreatorClick(event.creator)
+            is Event.CreatorLongPressed ->
+                reserveBulkDownload(event.creator, fromScratch = event.fromScratch)
             Event.RandomClicked -> randomCreator()
             Event.SwitchSiteClicked -> switchSite(currentState.uiSettingModel.enabledSiteList)
             Event.RetryClicked -> onRetry()
@@ -358,6 +375,58 @@ internal class CreatorsViewModel @Inject constructor(
 
         const val KEY_STATE = "creators_state"
     }
+
+    /**
+     * Долгое нажатие на авторе ставит его в очередь массовой загрузки.
+     *
+     * Раскладка архивов берётся из настроек: спрашивать её на списке негде,
+     * а пользователь уже выбрал её при первой загрузке.
+     */
+    private fun reserveBulkDownload(creator: FavoriteArtist, fromScratch: Boolean = false) {
+        viewModelScope.launch {
+            val flat = runCatching { pikPakEnqueuer.isZipFlat() }.getOrDefault(true)
+
+            /** Записи снимаются до постановки: обход не должен успеть их прочесть. */
+            if (fromScratch) {
+                runCatching {
+                    pikPakEnqueuer.forgetCreatorUploads(
+                        siteSlug = currentState.selectedSite.slug,
+                        service = creator.service,
+                        creatorName = creator.name,
+                    )
+                }
+            }
+
+            val reserved = bulkDownloadQueue.reserve(
+                entry = BulkDownloadEntry(
+                    key = "${creator.service}:${creator.id}",
+                    service = creator.service,
+                    creatorId = creator.id,
+                    creatorName = creator.name,
+                ),
+                zipFlat = flat,
+            )
+
+            android.util.Log.i(
+                "KemonosBulk",
+                "long-press reserve ${creator.service}:${creator.id} added=$reserved",
+            )
+        }
+    }
+
+
+    /**
+     * История массовых загрузок.
+     *
+     * Читается из локальной записи, а не из облака: списку нужно лишь знать,
+     * качали ли автора и когда, а не что именно там лежит.
+     */
+    private fun observeSyncStatuses() {
+        syncStatus.statuses
+            .onEach { statuses -> setState { copy(syncStatuses = statuses) } }
+            .launchIn(viewModelScope)
+    }
+
 }
 
 private fun State.toCreatorsFilters(): CreatorsFilters =

@@ -7,6 +7,7 @@ import su.afk.kemonos.domain.models.*
 import su.afk.kemonos.storage.entity.profilePosts.CreatorPostCacheEntity
 import javax.inject.Inject
 import javax.inject.Singleton
+import su.afk.kemonos.utils.posts.PostTags
 
 @Singleton
 internal class CreatorPostCacheMapper @Inject constructor(
@@ -33,6 +34,7 @@ internal class CreatorPostCacheMapper @Inject constructor(
             added = post.added,
             edited = post.edited,
             substring = post.substring,
+            content = post.content,
 
             fileName = post.file?.name,
             filePath = post.file?.path,
@@ -57,7 +59,7 @@ internal class CreatorPostCacheMapper @Inject constructor(
             userId = entity.userId,
             service = entity.service,
             title = entity.title,
-            content = null,
+            content = entity.content,
             substring = entity.substring,
             added = entity.added,
             published = entity.published,
@@ -73,7 +75,10 @@ internal class CreatorPostCacheMapper @Inject constructor(
                 runCatching { json.decodeFromString(PollDomain.serializer(), it) }.getOrNull()
             },
             attachments = json.decodeFromString(attachmentListSer, entity.attachmentsJson ?: "[]"),
-            tags = json.decodeFromString(stringListSer, entity.tagsJson ?: "[]"),
+            /** Слепок мог лечь ещё неразобранным: чиним на чтении. */
+            tags = PostTags.normalize(
+                json.decodeFromString(stringListSer, entity.tagsJson ?: "[]")
+            ),
 
             nextId = entity.nextId,
             prevId = entity.prevId,

@@ -5,7 +5,10 @@ import su.afk.kemonos.ui.uiUtils.format.buildCreatorAvatarUrl
 import su.afk.kemonos.preferences.domainResolver.mediaUrlSchemeByService
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,7 @@ import su.afk.kemonos.ui.uiUtils.color.getColorForFavorites
 import su.afk.kemonos.ui.uiUtils.formatNumberWithSpaces
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun CreatorGridItem(
     dateMode: DateFormatMode,
     service: String,
@@ -39,6 +43,11 @@ internal fun CreatorGridItem(
     updated: String? = null,
     isFresh: Boolean = false,
     onClick: () -> Unit,
+    /** Долгое нажатие: запуск массовой загрузки без захода в профиль. */
+    onLongClick: (() -> Unit)? = null,
+
+    /** Что известно о массовой загрузке автора; null — сведений нет. */
+    download: CreatorDownloadState? = null,
 ) {
     val resolver = LocalDomainResolver.current
     val imgBaseUrl = remember(resolver, service) { resolver.creatorImageBaseUrlByService(service) }
@@ -47,6 +56,7 @@ internal fun CreatorGridItem(
     val accent = getColorForFavorites(service)
     val shape = RoundedCornerShape(4.dp)
     val avatarShape = RoundedCornerShape(10.dp)
+
     val chipShape = RoundedCornerShape(10.dp)
 
     Box(
@@ -54,7 +64,7 @@ internal fun CreatorGridItem(
             .fillMaxWidth()
             .aspectRatio(4f / 3f)
             .clip(shape)
-            .clickable { onClick() }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         AsyncImageWithStatus(
             model = buildCreatorBannerUrl(imgBaseUrl, service, id, mediaUrlScheme),
@@ -69,10 +79,20 @@ internal fun CreatorGridItem(
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f))
         )
 
+        if (download?.pending == true) {
+            CreatorPendingDot(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(8.dp)
+                /** Полоса метки слева: аватар и подписи начинаются за ней. */
+                .padding(start = CreatorDotLane)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -136,14 +156,27 @@ internal fun CreatorGridItem(
                                     Spacer(Modifier.width(6.dp))
                                 }
 
-                                Text(
-                                    text = it.toUiDateTime(dateMode),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column {
+                                    Text(
+                                        text = it.toUiDateTime(dateMode),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    /** Дата выгрузки — прямо под датой последнего поста. */
+                                    download?.downloadedAtMs?.let { downloadedAt ->
+                                        Text(
+                                            text = "\u2B07 ${downloadedAt.toUiDateTime(dateMode)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent.copy(alpha = 0.75f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

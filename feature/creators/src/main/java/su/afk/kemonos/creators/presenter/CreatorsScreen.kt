@@ -39,6 +39,13 @@ import su.afk.kemonos.ui.components.searchBar.SearchBarNew
 import su.afk.kemonos.ui.presenter.baseScreen.BaseScreen
 import su.afk.kemonos.ui.presenter.baseScreen.TopBarScroll
 import su.afk.kemonos.ui.preview.KemonosPreviewScreen
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import su.afk.kemonos.ui.components.creator.CreatorBulkDownloadDialog
+import su.afk.kemonos.creatorProfile.api.ICreatorSyncStatus
+import su.afk.kemonos.ui.components.creator.creatorDownloadStateOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,6 +57,29 @@ internal fun CreatorsScreen(
     siteSwitching: Boolean,
 ) {
     val isPreview = LocalInspectionMode.current
+
+    /**
+     * Автор, для которого держат подтверждение массовой загрузки.
+     *
+     * Состояние локальное: до ответа пользователя ViewModel об этом знать нечего.
+     */
+    var pendingBulkDownload by remember { mutableStateOf<FavoriteArtist?>(null) }
+
+    pendingBulkDownload?.let { creator ->
+        CreatorBulkDownloadDialog(
+            creatorName = creator.name,
+            onConfirm = {
+                onEvent(Event.CreatorLongPressed(creator))
+                pendingBulkDownload = null
+            },
+            onConfirmFromScratch = {
+                onEvent(Event.CreatorLongPressed(creator, fromScratch = true))
+                pendingBulkDownload = null
+            },
+            onDismiss = { pendingBulkDownload = null },
+        )
+    }
+
     val context = LocalContext.current
     val sortOptions = creatorsSortOptions()
 
@@ -163,6 +193,13 @@ internal fun CreatorsScreen(
                 null
             },
             onCreatorClick = { onEvent(Event.CreatorClicked(it)) },
+            onCreatorLongClick = { pendingBulkDownload = it },
+            downloadStateProvider = { creator ->
+                creatorDownloadStateOf(
+                    downloadedAtMs = state.syncStatuses[ICreatorSyncStatus.keyOf(creator.service, creator.id)]?.downloadedAtMs,
+                    lastPostDate = creator.updated,
+                )
+            },
             expanded = state.randomExpanded,
             onClickRandomHeader = { onEvent(Event.HeaderRandomExpanded) },
             listState = listState,

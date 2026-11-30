@@ -1,5 +1,7 @@
 package su.afk.kemonos.storage.repository.favorites.artist
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import su.afk.kemonos.domain.SelectedSite
 import su.afk.kemonos.domain.models.creator.FavoriteArtist
 import su.afk.kemonos.preferences.useCase.CacheKeys.FAVORITES_ARTISTS
@@ -16,6 +18,9 @@ internal class StoreFavoriteArtistsRepository @Inject constructor(
     private val dao: FavoriteArtistsDao,
     private val cacheTimestamps: ICacheTimestampUseCase,
 ) : IStoreFavoriteArtistsRepository {
+
+    override fun observeChanges(site: SelectedSite): Flow<Unit> =
+        dao.observeChanges(site).map { }
 
     override suspend fun page(
         site: SelectedSite,

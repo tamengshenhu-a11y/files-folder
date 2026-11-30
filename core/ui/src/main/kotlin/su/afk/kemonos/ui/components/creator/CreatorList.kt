@@ -5,7 +5,10 @@ import su.afk.kemonos.ui.uiUtils.format.buildCreatorAvatarUrl
 import su.afk.kemonos.preferences.domainResolver.mediaUrlSchemeByService
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +30,7 @@ import su.afk.kemonos.ui.uiUtils.color.getColorForFavorites
 import su.afk.kemonos.ui.uiUtils.formatNumberWithSpaces
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun CreatorListItem(
     dateMode: DateFormatMode,
     service: String,
@@ -35,7 +39,12 @@ fun CreatorListItem(
     favorited: Int? = null,
     updated: String? = null,
     isFresh: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    /** Долгое нажатие: запуск массовой загрузки без захода в профиль. */
+    onLongClick: (() -> Unit)? = null,
+
+    /** Что известно о массовой загрузке автора; null — сведений нет. */
+    download: CreatorDownloadState? = null,
 ) {
     val avatarSize = 110.dp
     val avatarShape = RoundedCornerShape(10.dp)
@@ -50,7 +59,7 @@ fun CreatorListItem(
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .height(120.dp)
-            .clickable { onClick() }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         /** Фоновое изображение (баннер) */
         AsyncImageWithStatus(
@@ -70,10 +79,20 @@ fun CreatorListItem(
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f))
         )
 
+        if (download?.pending == true) {
+            CreatorPendingDot(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(6.dp),
+                .padding(6.dp)
+                /** Полоса метки слева: аватар и подписи начинаются за ней. */
+                .padding(start = CreatorDotLane),
             verticalAlignment = Alignment.CenterVertically
         ) {
             /** Иконка (аватар) */
@@ -164,12 +183,23 @@ fun CreatorListItem(
                                 Spacer(Modifier.width(6.dp))
                             }
 
-                            Text(
-                                text = "\uD83D\uDCC5 ${updated.toUiDateTime(dateMode)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Column {
+                                Text(
+                                    text = "\uD83D\uDCC5 ${updated.toUiDateTime(dateMode)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+
+                                /** Дата выгрузки — прямо под датой последнего поста. */
+                                download?.downloadedAtMs?.let { downloadedAt ->
+                                    Text(
+                                        text = "\u2B07 ${downloadedAt.toUiDateTime(dateMode)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

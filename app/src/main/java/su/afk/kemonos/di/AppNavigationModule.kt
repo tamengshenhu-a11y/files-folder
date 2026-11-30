@@ -28,6 +28,7 @@ object AppNavigationModule {
     ): @JvmSuppressWildcards Map<BottomTab, NavKey> = mapOf(
         BottomTab.CREATORS to creatorsNavigator.getCreatorsDest(),
         BottomTab.POSTS to postsNavigator.getPostsDest(),
+        BottomTab.FAVORITES to profileNavigator.getFavoriteCreatorsDest(),
         BottomTab.PROFILE to profileNavigator.getProfileDest(),
     )
 

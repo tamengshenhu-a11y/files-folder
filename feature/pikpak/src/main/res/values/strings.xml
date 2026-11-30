@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pikpak_title">PikPak</string>
+
+    <string name="pikpak_account_title">Account</string>
+    <string name="pikpak_account_connected">Connected</string>
+    <string name="pikpak_quota_format">%1$s of %2$s used</string>
+    <string name="pikpak_sign_in">Connect</string>
+    <string name="pikpak_sign_out">Disconnect</string>
+
+    <string name="pikpak_sign_in_mode_token">Refresh token</string>
+    <string name="pikpak_sign_in_mode_password">Login and password</string>
+    <string name="pikpak_refresh_token_label">Refresh token</string>
+    <string name="pikpak_refresh_token_hint">Paste the refresh token from a signed-in PikPak client. This method does not require a captcha.</string>
+    <string name="pikpak_login_label">Email</string>
+    <string name="pikpak_password_label">Password</string>
+
+    <string name="pikpak_error_invalid_credentials">PikPak rejected these credentials.</string>
+    <string name="pikpak_error_captcha_required">PikPak asked for a captcha that the app cannot solve. Connect with a refresh token instead.</string>
+    <string name="pikpak_error_unknown">Could not connect to PikPak.</string>
+
+    <string name="pikpak_settings_title">Transfers</string>
+    <string name="pikpak_setting_enabled_title">Send posts to PikPak</string>
+    <string name="pikpak_setting_enabled_subtitle">Shows the transfer action on post screens.</string>
+    <string name="pikpak_setting_keep_local_title">Keep the local copy</string>
+    <string name="pikpak_setting_keep_local_subtitle">Files stay in Downloads. Off: the copy is deleted right after the upload.</string>
+    <string name="pikpak_setting_wifi_only_title">Wi-Fi only</string>
+    <string name="pikpak_setting_wifi_only_subtitle">Transfers wait for an unmetered network.</string>
+    <string name="pikpak_setting_group_by_creator_title">Folder per creator</string>
+    <string name="pikpak_setting_group_by_creator_subtitle">Files go to &lt;root&gt;/&lt;creator&gt;. Off: everything lands in the root folder.</string>
+    <string name="pikpak_setting_local_only_title">Local only</string>
+    <string name="pikpak_setting_local_only_subtitle">Downloads stay on the device. Off: every download is also sent to PikPak.</string>
+    <string name="pikpak_setting_remote_root_label">Root folder</string>
+    <string name="pikpak_setting_remote_root_save">Save</string>
+
+    <string name="pikpak_action_cancel_all">Stop all transfers</string>
+
+    <string name="pikpak_filter_all">All</string>
+    <string name="pikpak_filter_active">Active</string>
+    <string name="pikpak_filter_queued">Queued</string>
+    <string name="pikpak_filter_done">Done</string>
+    <string name="pikpak_filter_failed">Failed</string>
+
+    <string name="pikpak_status_queued">Queued</string>
+    <string name="pikpak_status_downloading">Downloading</string>
+    <string name="pikpak_status_downloaded">Downloaded</string>
+    <string name="pikpak_status_uploading">Uploading</string>
+    <string name="pikpak_status_done">Done</string>
+    <string name="pikpak_status_failed">Failed</string>
+    <string name="pikpak_status_canceled">Canceled</string>
+    <string name="pikpak_status_instant">already on PikPak</string>
+
+    <string name="pikpak_transfers_empty">No transfers yet.</string>
+
+    <string name="pikpak_action_cancel">Cancel</string>
+    <string name="pikpak_action_retry">Retry</string>
+    <string name="pikpak_action_delete">Remove</string>
+    <string name="pikpak_action_retry_all">Retry all failed</string>
+    <string name="pikpak_action_clear_finished">Clear finished</string>
+    <string name="pikpak_action_repair">Re-upload missing</string>
+
+    <string name="pikpak_notification_channel">PikPak transfers</string>
+    <string name="pikpak_notification_title">Sending to PikPak</string>
+    <string name="pikpak_failures_title">%1$d posts could not be fetched</string>
+    <string name="pikpak_failures_hint">Their files returned an error at the source. Tap to see them.</string>
+    <string name="pikpak_failures_clear">Clear the list</string>
+    <string name="pikpak_packed_title">Archives left packed (%1$d)</string>
+    <string name="pikpak_packed_hint">The password could not be found, so the archive went up as it is. Retrying takes these posts again with the current password search.</string>
+    <string name="pikpak_packed_entry">%1$s — %2$d passwords tried</string>
+    <string name="pikpak_packed_retry">Take these posts again</string>
+    <string name="pikpak_packed_clear">Forget the list</string>
+</resources>

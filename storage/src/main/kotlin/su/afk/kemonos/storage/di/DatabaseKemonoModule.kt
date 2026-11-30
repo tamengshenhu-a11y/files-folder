@@ -31,6 +31,12 @@ import su.afk.kemonos.storage.entity.favorites.post.FavoritePostsDao
 import su.afk.kemonos.storage.entity.favorites.updates.FreshFavoriteArtistUpdatesDao
 import su.afk.kemonos.storage.entity.localLikes.LocalLikedArtistsDao
 import su.afk.kemonos.storage.entity.localLikes.LocalLikedPostsDao
+import su.afk.kemonos.storage.entity.pikpak.dao.BulkFailureDao
+import su.afk.kemonos.storage.entity.pikpak.dao.PostArchiveDao
+import su.afk.kemonos.storage.entity.pikpak.dao.PostUploadDao
+import su.afk.kemonos.storage.entity.pikpak.dao.BulkQueueDao
+import su.afk.kemonos.storage.entity.pikpak.dao.PikPakIndexDao
+import su.afk.kemonos.storage.entity.pikpak.dao.PikPakTransferDao
 import su.afk.kemonos.storage.entity.popular.dao.KemonoPostsPopularCacheDao
 import su.afk.kemonos.storage.entity.post.dao.PostContentCacheDao
 import su.afk.kemonos.storage.entity.postsSearch.dao.KemonoPostsSearchCacheDao
@@ -40,6 +46,7 @@ import su.afk.kemonos.storage.entity.profilePosts.dao.CreatorPostsCacheDao
 import su.afk.kemonos.storage.entity.tags.dao.KemonoTagsDao
 import su.afk.kemonos.storage.entity.video.dao.VideoInfoDao
 import javax.inject.Singleton
+import su.afk.kemonos.storage.entity.download.dao.DeadSourceFilesDao
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -75,6 +82,18 @@ internal object DatabaseKemonoModule {
                 KemonoFrom20To21,
                 KemonoFrom21To22,
                 KemonoFrom22To23,
+                KemonoFrom23To24,
+                KemonoFrom24To25,
+                KemonoFrom25To26,
+                KemonoFrom26To29,
+                KemonoFrom27To29,
+                KemonoFrom28To29,
+                KemonoFrom29To30,
+                KemonoFrom30To31,
+                KemonoFrom31To32,
+                KemonoFrom32To33,
+                KemonoFrom33To34,
+                KemonoFrom34To35,
             )
             .addCallback(
                 DestructiveMigrationPrefSync.createCleanupCallback(
@@ -145,6 +164,27 @@ internal object DatabaseKemonoModule {
 
     @Provides
     fun provideDownloadTaskDao(db: KemonoDatabase): DownloadTaskDao = db.downloadTaskDao()
+
+    @Provides
+    fun providePikPakTransferDao(db: KemonoDatabase): PikPakTransferDao = db.pikPakTransferDao()
+
+    @Provides
+    fun providePikPakIndexDao(db: KemonoDatabase): PikPakIndexDao = db.pikPakIndexDao()
+
+    @Provides
+    fun provideBulkQueueDao(db: KemonoDatabase): BulkQueueDao = db.bulkQueueDao()
+
+    @Provides
+    fun provideBulkFailureDao(db: KemonoDatabase): BulkFailureDao = db.bulkFailureDao()
+
+    @Provides
+    fun providePostUploadDao(db: KemonoDatabase): PostUploadDao = db.postUploadDao()
+
+    @Provides
+    fun providePostArchiveDao(db: KemonoDatabase): PostArchiveDao = db.postArchiveDao()
+
+    @Provides
+    fun provideDeadSourceFilesDao(db: KemonoDatabase): DeadSourceFilesDao = db.deadSourceFilesDao()
 
     @Provides
     fun provideBlacklistedAuthorsDao(db: KemonoDatabase): BlacklistedAuthorsDao = db.blacklistedAuthorsDao()

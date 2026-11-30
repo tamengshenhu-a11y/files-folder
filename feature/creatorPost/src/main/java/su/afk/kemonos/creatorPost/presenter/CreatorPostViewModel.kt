@@ -83,8 +83,16 @@ internal class CreatorPostViewModel @AssistedInject constructor(
             .launchIn(viewModelScope)
     }
 
+    /** Готовность PikPak решает, показывать ли действие переноса. */
+    private fun observePikPakReady() {
+        postDownloadDelegate.pikPakReady
+            .onEach { ready -> setState { copy(pikPakReady = ready) } }
+            .launchIn(viewModelScope)
+    }
+
     init {
         observeUiSetting()
+        observePikPakReady()
         setState { copy(loading = true) }
 
         loadingPost()
@@ -109,6 +117,7 @@ internal class CreatorPostViewModel @AssistedInject constructor(
 
             is Event.Download -> download(event.url, event.fileName)
             Event.DownloadAllClicked -> downloadAll()
+            Event.SendToPikPakClicked -> sendToPikPak()
 
             is Event.VideoInfoRequested -> requestVideoMeta(event.server, event.path)
             is Event.AudioInfoRequested -> requestAudioMeta(event.server, event.path)
@@ -385,10 +394,23 @@ internal class CreatorPostViewModel @AssistedInject constructor(
         }
     }
 
-    /** Массовая загрузка всех доступных вложений/медиа поста */
+    /**
+     * Массовая загрузка всех доступных вложений/медиа поста.
+     *
+     * По умолчанию файлы уходят в PikPak: оставить их только на устройстве —
+     * отдельный выбор «local only» в настройках переноса. Если фича не
+     * настроена, остаётся обычный DownloadManager.
+     */
     private fun downloadAll() {
         viewModelScope.launch {
             postDownloadDelegate.downloadAll(currentState, ::setEffect)
+        }
+    }
+
+    /** Перенос поста в PikPak по явной команде с экрана. */
+    private fun sendToPikPak() {
+        viewModelScope.launch {
+            postDownloadDelegate.sendToPikPak(currentState, ::setEffect)
         }
     }
 

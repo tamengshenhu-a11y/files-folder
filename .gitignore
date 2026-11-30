@@ -46,3 +46,4 @@ local.properties
 /app/release/*
 .claude
 AGENTS.md
+aak-zip-passwords.tsv

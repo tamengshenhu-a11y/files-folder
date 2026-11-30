@@ -40,13 +40,22 @@ fun AppNavHost(
     val postsBackStack = key(BottomTab.POSTS) {
         rememberNavBackStack(navManager.roots.getValue(BottomTab.POSTS))
     }
+    val favoritesBackStack = key(BottomTab.FAVORITES) {
+        rememberNavBackStack(navManager.roots.getValue(BottomTab.FAVORITES))
+    }
     val profileBackStack = key(BottomTab.PROFILE) {
         rememberNavBackStack(navManager.roots.getValue(BottomTab.PROFILE))
     }
-    val tabStacks = remember(creatorsBackStack, postsBackStack, profileBackStack) {
+    val tabStacks = remember(
+        creatorsBackStack,
+        postsBackStack,
+        favoritesBackStack,
+        profileBackStack,
+    ) {
         mapOf(
             BottomTab.CREATORS to creatorsBackStack,
             BottomTab.POSTS to postsBackStack,
+            BottomTab.FAVORITES to favoritesBackStack,
             BottomTab.PROFILE to profileBackStack,
         )
     }
@@ -87,6 +96,17 @@ fun AppNavHost(
         )
     }
 
+    val favoritesEntries = key(BottomTab.FAVORITES) {
+        rememberDecoratedNavEntries(
+            backStack = tabStacks.getValue(BottomTab.FAVORITES),
+            entryDecorators = listOf(
+                rememberSaveableStateHolderNavEntryDecorator(),
+                rememberViewModelStoreNavEntryDecorator(),
+            ),
+            entryProvider = provider,
+        )
+    }
+
     val profileEntries = key(BottomTab.PROFILE) {
         rememberDecoratedNavEntries(
             backStack = tabStacks.getValue(BottomTab.PROFILE),
@@ -116,6 +136,7 @@ fun AppNavHost(
             when (navManager.currentTab) {
                 BottomTab.CREATORS -> creatorsEntries
                 BottomTab.POSTS -> postsEntries
+                BottomTab.FAVORITES -> favoritesEntries
                 BottomTab.PROFILE -> profileEntries
             }
         }

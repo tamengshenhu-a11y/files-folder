@@ -98,6 +98,24 @@ internal class DownloadActionUseCasesTest {
     }
 
     @Test
+    fun cancelAllRemovesDownloadsAndDoesNotEnqueueThemAgain() = runBlocking {
+        val dataSource = FakeDownloadManagerDataSource()
+        val downloadUtil = FakeDownloadUtil(newDownloadId = 200L)
+        val repository = FakeTrackedDownloadsRepository()
+        val useCase = CancelDownloadsUseCase(
+            downloadManagerDataSource = dataSource,
+            trackedDownloadsRepository = repository,
+        )
+
+        useCase(listOf(trackedDownload(id = 100L), trackedDownload(id = 101L)))
+
+        assertEquals(listOf(100L, 101L), dataSource.removedIds)
+        assertEquals(listOf(100L, 101L), repository.deletedIds)
+        assertTrue(repository.runtimeUpdates.isEmpty())
+        assertTrue(downloadUtil.enqueued.isEmpty())
+    }
+
+    @Test
     fun deleteOnlyDeletesTrackedRow() = runBlocking {
         val repository = FakeTrackedDownloadsRepository()
         val useCase = DeleteDownloadUseCase(repository)
@@ -155,6 +173,10 @@ private class FakeDownloadUtil(
         creatorName: String?,
         postId: String?,
         postTitle: String?,
+        postIndex: Int?,
+        postPublished: String?,
+        fileIndex: Int,
+        overrideName: String?,
     ): Long {
         enqueued += EnqueuedDownload(
             url = url,
@@ -166,6 +188,22 @@ private class FakeDownloadUtil(
         )
         return newDownloadId
     }
+
+    /** Тест не ждёт очереди: пауза здесь только растянула бы прогон. */
+    override suspend fun awaitDownloadSlot() = Unit
+
+    override suspend fun isAlreadyOnDisk(
+        url: String,
+        fileName: String?,
+        service: String?,
+        creatorName: String?,
+        postId: String?,
+        postTitle: String?,
+        postIndex: Int?,
+        postPublished: String?,
+        fileIndex: Int,
+        overrideName: String?,
+    ): Boolean = false
 }
 
 private data class EnqueuedDownload(

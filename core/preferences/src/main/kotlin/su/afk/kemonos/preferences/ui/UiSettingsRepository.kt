@@ -26,6 +26,9 @@ import su.afk.kemonos.preferences.ui.UiSettingKey.CROP_VIDEO_PREVIEW
 import su.afk.kemonos.preferences.ui.UiSettingKey.DATE_FORMAT_MODE
 import su.afk.kemonos.preferences.ui.UiSettingKey.DISCORD_COMMUNITY_REVERSE_ORDER_DEFAULT
 import su.afk.kemonos.preferences.ui.UiSettingKey.DOWNLOAD_FOLDER_MODE
+import su.afk.kemonos.preferences.ui.UiSettingKey.DOWNLOAD_CONCURRENCY
+import su.afk.kemonos.preferences.ui.UiSettingKey.DOWNLOAD_ROOT_FOLDER
+import su.afk.kemonos.preferences.ui.UiSettingKey.DOWNLOAD_WIFI_ONLY
 import su.afk.kemonos.preferences.ui.UiSettingKey.ENABLED_SITES
 import su.afk.kemonos.preferences.ui.UiSettingKey.EXPERIMENTAL_CALENDAR
 import su.afk.kemonos.preferences.ui.UiSettingKey.FAVORITE_POSTS_GRID_SIZE
@@ -136,6 +139,10 @@ internal class UiSettingsRepository @Inject constructor(
             experimentalCalendar = p[EXPERIMENTAL_CALENDAR] ?: UiSettingModel.DEFAULT_EXPERIMENTAL_CALENDAR,
 
             downloadFolderMode = p.readEnum(DOWNLOAD_FOLDER_MODE, UiSettingModel.DEFAULT_DOWNLOAD_FOLDER_MODE),
+            downloadRootFolder = p[DOWNLOAD_ROOT_FOLDER] ?: UiSettingModel.DEFAULT_DOWNLOAD_ROOT_FOLDER,
+            downloadWifiOnly = p[DOWNLOAD_WIFI_ONLY] ?: false,
+            downloadConcurrency = (p[DOWNLOAD_CONCURRENCY] ?: UiSettingModel.DEFAULT_DOWNLOAD_CONCURRENCY)
+                .coerceIn(1, 5),
             addServiceName = p[ADD_SERVICE_NAME] ?: UiSettingModel.DEFAULT_ADD_SERVICE_NAME,
             useExternalMetaData = p[USE_EXTERNAL_METADATA] ?: UiSettingModel.USE_EXTERNAL_METADATA,
             videoPreviewServerUrl = p[VIDEO_PREVIEW_SERVER_URL]
@@ -357,6 +364,19 @@ internal class UiSettingsRepository @Inject constructor(
         dataStore.edit { it[ADD_SERVICE_NAME] = value }
     }
 
+    /** Корневая папка внутри Downloads. Пустая строка — прежнее «Kemonos». */
+    override suspend fun setDownloadRootFolder(value: String) {
+        dataStore.edit { it[DOWNLOAD_ROOT_FOLDER] = value.trim() }
+    }
+
+    override suspend fun setDownloadWifiOnly(value: Boolean) {
+        dataStore.edit { it[DOWNLOAD_WIFI_ONLY] = value }
+    }
+
+    override suspend fun setDownloadConcurrency(value: Int) {
+        dataStore.edit { it[DOWNLOAD_CONCURRENCY] = value.coerceIn(1, 5) }
+    }
+
     /** Использовать внешнее хранилище метадатнных */
     override suspend fun setUseExternalMetaData(value: Boolean) {
         dataStore.edit { it[USE_EXTERNAL_METADATA] = value }
@@ -438,6 +458,9 @@ object UiSettingKey {
     val EXPERIMENTAL_CALENDAR = booleanPreferencesKey("EXPERIMENTAL_CALENDAR")
 
     val DOWNLOAD_FOLDER_MODE = stringPreferencesKey("DOWNLOAD_FOLDER_MODE")
+    val DOWNLOAD_ROOT_FOLDER = stringPreferencesKey("DOWNLOAD_ROOT_FOLDER")
+    val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("DOWNLOAD_WIFI_ONLY")
+    val DOWNLOAD_CONCURRENCY = intPreferencesKey("DOWNLOAD_CONCURRENCY")
     val ADD_SERVICE_NAME = booleanPreferencesKey("ADD_SERVICE_NAME")
     // Новый ключ отключает прежнее согласие при обновлении; последующий выбор сохраняется.
     val USE_EXTERNAL_METADATA = booleanPreferencesKey("USE_EXTERNAL_METADATA_V2")

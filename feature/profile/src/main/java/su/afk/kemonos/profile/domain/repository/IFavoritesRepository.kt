@@ -1,11 +1,20 @@
 package su.afk.kemonos.profile.domain.repository
 
+import kotlinx.coroutines.flow.Flow
 import su.afk.kemonos.domain.SelectedSite
 import su.afk.kemonos.domain.models.PostDomain
 import su.afk.kemonos.domain.models.creator.FavoriteArtist
 import su.afk.kemonos.domain.models.favorites.FavoriteSortedType
 
 internal interface IFavoritesRepository {
+    /**
+     * Срабатывает, когда список избранных авторов переписали.
+     *
+     * Постраничная выдача идёт по OFFSET и переживает это плохо: обновление
+     * заменяет таблицу целиком, и страницы, выданные до и после, перекрываются.
+     */
+    fun observeFavoriteArtistsChanges(site: SelectedSite): Flow<Unit>
+
     suspend fun pageFavoriteArtists(
         site: SelectedSite,
         service: String,

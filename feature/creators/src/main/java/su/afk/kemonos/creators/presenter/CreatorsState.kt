@@ -1,5 +1,6 @@
 package su.afk.kemonos.creators.presenter
 
+import su.afk.kemonos.creatorProfile.api.CreatorSyncStatus
 import androidx.paging.PagingData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -47,6 +48,8 @@ internal class CreatorsState {
 
         val selectedSite: SelectedSite = SelectedSite.K,
         val uiSettingModel: UiSettingModel = UiSettingModel(),
+        /** Когда каждого автора выгружали целиком; ключ — `service:id`. */
+        val syncStatuses: Map<String, CreatorSyncStatus> = emptyMap(),
     ) : UiState
 
     sealed interface Event : UiEvent {
@@ -56,6 +59,11 @@ internal class CreatorsState {
         data object ToggleSortOrder : Event
 
         data class CreatorClicked(val creator: FavoriteArtist) : Event
+        /** @param fromScratch не доверять записям о выгруженном. */
+        data class CreatorLongPressed(
+            val creator: FavoriteArtist,
+            val fromScratch: Boolean = false,
+        ) : Event
         data object RandomClicked : Event
         data object SwitchSiteClicked : Event
         data object RetryClicked : Event

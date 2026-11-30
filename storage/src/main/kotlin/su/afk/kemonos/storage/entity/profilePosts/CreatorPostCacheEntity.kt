@@ -24,6 +24,9 @@ data class CreatorPostCacheEntity(
     val title: String?,
     val published: String?,
     val substring: String?,
+
+    /** Тело поста: в нём авторы пишут пароль к архиву. */
+    val content: String?,
     val added: String?,
     val edited: String?,
 

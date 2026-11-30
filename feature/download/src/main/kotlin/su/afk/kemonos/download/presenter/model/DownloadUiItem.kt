@@ -16,7 +16,14 @@ internal data class DownloadUiItem(
     val remoteUri: String?,
     val localUri: String?,
     val lastModifiedMs: Long?,
+    val note: String? = null,
 ) {
+    /** Ещё в работе: только такие имеет смысл останавливать. */
+    val isStoppable: Boolean
+        get() = status == DownloadManager.STATUS_RUNNING ||
+                status == DownloadManager.STATUS_PENDING ||
+                status == DownloadManager.STATUS_PAUSED
+
     val isRestartable: Boolean
         get() = status != DownloadManager.STATUS_SUCCESSFUL &&
                 status != DownloadManager.STATUS_RUNNING &&
@@ -43,6 +50,7 @@ internal data class DownloadUiItem(
                     remoteUri = tracked.url,
                     localUri = null,
                     lastModifiedMs = null,
+                    note = tracked.lastErrorLabel,
                 )
             }
 
@@ -63,6 +71,7 @@ internal data class DownloadUiItem(
                 remoteUri = snapshot.remoteUri ?: tracked.url,
                 localUri = snapshot.localUri,
                 lastModifiedMs = snapshot.lastModifiedMs,
+                note = tracked.lastErrorLabel,
             )
         }
 

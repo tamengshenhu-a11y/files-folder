@@ -29,6 +29,12 @@ fun CreatorsContentPaging(
     randomItems: List<FavoriteArtist>,
     topContent: (@Composable () -> Unit)? = null,
     onCreatorClick: (FavoriteArtist) -> Unit,
+
+    /** Долгое нажатие на авторе; null — жест выключен. */
+    onCreatorLongClick: ((FavoriteArtist) -> Unit)? = null,
+
+    /** Что известно о массовой загрузке автора. */
+    downloadStateProvider: ((FavoriteArtist) -> CreatorDownloadState?)? = null,
     updatedProvider: ((FavoriteArtist) -> String?)? = null,
     isFreshProvider: ((FavoriteArtist) -> Boolean)? = null,
     expanded: Boolean? = null,
@@ -48,6 +54,7 @@ fun CreatorsContentPaging(
     },
 ) {
     fun updatedFor(item: FavoriteArtist): String? = updatedProvider?.invoke(item)
+    fun downloadOf(item: FavoriteArtist): CreatorDownloadState? = downloadStateProvider?.invoke(item)
     fun freshFor(item: FavoriteArtist): Boolean = isFreshProvider?.invoke(item) ?: false
 
 
@@ -91,8 +98,10 @@ fun CreatorsContentPaging(
                         name = creator.name,
                         favorited = creator.favorited,
                         onClick = { onCreatorClick(creator) },
+                        onLongClick = onCreatorLongClick?.let { { it(creator) } },
                         updated = updatedFor(creator),
                         isFresh = freshFor(creator),
+                        download = downloadOf(creator),
                     )
                 }
             }
@@ -146,8 +155,10 @@ fun CreatorsContentPaging(
                         name = creator.name,
                         favorited = creator.favorited,
                         onClick = { onCreatorClick(creator) },
+                        onLongClick = onCreatorLongClick?.let { { it(creator) } },
                         updated = updatedFor(creator),
                         isFresh = freshFor(creator),
+                        download = downloadOf(creator),
                     )
                 }
             }

@@ -30,11 +30,45 @@ import su.afk.kemonos.ui.presenter.baseScreen.CenterBackTopBar
 import su.afk.kemonos.ui.presenter.baseScreen.EmptyContentCenter
 import su.afk.kemonos.ui.presenter.baseScreen.TopBarScroll
 import su.afk.kemonos.ui.preview.KemonosPreviewScreen
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import su.afk.kemonos.ui.components.creator.CreatorBulkDownloadDialog
+import su.afk.kemonos.creatorProfile.api.ICreatorSyncStatus
+import su.afk.kemonos.ui.components.creator.creatorDownloadStateOf
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FavoriteProfilesScreen(state: State, onEvent: (Event) -> Unit) {
     val sortOptions = favoriteProfilesSortOptions()
+
+    /**
+     * Автор, для которого держат подтверждение массовой загрузки.
+     *
+     * Состояние локальное: до ответа пользователя ViewModel об этом знать нечего.
+     */
+    var pendingBulkDownload by remember { mutableStateOf<FavoriteArtist?>(null) }
+
+    pendingBulkDownload?.let { creator ->
+        CreatorBulkDownloadDialog(
+            creatorName = creator.name,
+            onConfirm = {
+                onEvent(Event.CreatorLongPressed(creator))
+                pendingBulkDownload = null
+            },
+            onConfirmFromScratch = {
+                onEvent(Event.CreatorLongPressed(creator, fromScratch = true))
+                pendingBulkDownload = null
+            },
+            onDismiss = { pendingBulkDownload = null },
+        )
+    }
+
     val pullState = rememberPullToRefreshState()
     val pagingItems = state.artistsPaged.collectAsLazyPagingItems()
     val pagingIsEmpty = pagingItems.loadState.refresh is LoadState.NotLoading && pagingItems.itemCount == 0
@@ -48,11 +82,19 @@ internal fun FavoriteProfilesScreen(state: State, onEvent: (Event) -> Unit) {
                 title = stringResource(R.string.favorite_profiles_title),
                 onBack = { onEvent(Event.Back) },
                 scrollBehavior = scrollBehavior,
+                showBack = state.showBack,
             )
         },
         isLoading = state.loading,
         onRetry = { onEvent(Event.Retry) },
     ) {
+                IconButton(onClick = { onEvent(Event.ReserveAllPending) }) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudDownload,
+                        contentDescription = stringResource(su.afk.kemonos.ui.R.string.favorites_reserve_all_pending),
+                    )
+                }
+
         SearchBarNew(
             query = state.searchQuery,
             onQueryChange = { onEvent(Event.QueryChanged(it)) },
@@ -89,6 +131,13 @@ internal fun FavoriteProfilesScreen(state: State, onEvent: (Event) -> Unit) {
                 randomItems = emptyList(),
                 onCreatorClick = { creator ->
                     onEvent(Event.CreatorClicked(creator = creator))
+                },
+                onCreatorLongClick = { creator -> pendingBulkDownload = creator },
+                downloadStateProvider = { creator ->
+                    creatorDownloadStateOf(
+                        downloadedAtMs = state.syncStatuses[ICreatorSyncStatus.keyOf(creator.service, creator.id)]?.downloadedAtMs,
+                        lastPostDate = creator.updated,
+                    )
                 },
                 updatedProvider = { artist ->
                     artist.uiDateBySort(state.sortedType)

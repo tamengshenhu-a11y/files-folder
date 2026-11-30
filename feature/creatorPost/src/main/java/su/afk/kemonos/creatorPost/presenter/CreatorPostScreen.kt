@@ -143,6 +143,16 @@ private fun CreatorPostEffects(
                     }
                     context.toast(message)
                 }
+
+                is Effect.PikPakEnqueued -> {
+                    /** Ноль означает, что все файлы поста уже стоят в очереди. */
+                    val message = if (item.enqueued > 0) {
+                        context.getString(R.string.pikpak_enqueued_format, item.enqueued)
+                    } else {
+                        context.getString(R.string.pikpak_enqueued_nothing)
+                    }
+                    context.toast(message)
+                }
             }
         }
     }

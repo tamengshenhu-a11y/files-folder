@@ -1,10 +1,14 @@
 package su.afk.kemonos.storage.api.repository.favorites.artist
 
+import kotlinx.coroutines.flow.Flow
 import su.afk.kemonos.domain.SelectedSite
 import su.afk.kemonos.domain.models.creator.FavoriteArtist
 import su.afk.kemonos.domain.models.favorites.FavoriteSortedType
 
 interface IStoreFavoriteArtistsRepository {
+    /** Срабатывает на любую запись в таблицу избранных авторов. */
+    fun observeChanges(site: SelectedSite): Flow<Unit>
+
     suspend fun page(
         site: SelectedSite,
         service: String,

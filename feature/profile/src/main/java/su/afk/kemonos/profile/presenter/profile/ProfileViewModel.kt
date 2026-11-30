@@ -16,6 +16,7 @@ import su.afk.kemonos.auth.ObserveAuthStateUseCase
 import su.afk.kemonos.domain.SelectedSite
 import su.afk.kemonos.domain.models.AuthUser
 import su.afk.kemonos.download.api.IDownloadNavigator
+import su.afk.kemonos.pikpak.api.IPikPakNavigator
 import su.afk.kemonos.error.error.IErrorHandlerUseCase
 import su.afk.kemonos.error.error.storage.RetryStorage
 import su.afk.kemonos.navigation.NavigationManager
@@ -42,6 +43,7 @@ internal class ProfileViewModel @Inject constructor(
     private val navigationManager: NavigationManager,
     private val navigationStorage: NavigationStorage,
     private val downloadNavigator: IDownloadNavigator,
+    private val pikPakNavigator: IPikPakNavigator,
     private val getSettingDestinationUseCase: IGetSettingDestinationUseCase,
     private val logoutDelegate: LogoutDelegate,
     private val favoritesTransferDelegate: FavoritesTransferDelegate,
@@ -72,6 +74,7 @@ internal class ProfileViewModel @Inject constructor(
             is Event.ImportFavorites -> onImportFavorites(event.site, event.type)
             is Event.ImportFavoritesFromFile -> onImportFavoritesFromFile(event.fileUri)
             Event.NavigateToDownloads -> navigateToDownloads()
+            Event.NavigateToPikPak -> navigateToPikPak()
             Event.NavigateToSettings -> navigateToSettings()
             Event.NavigateToAuthorsBlacklist -> navigateToAuthorsBlacklist()
             Event.NavigateToFaq -> navigateToFaq()
@@ -216,6 +219,8 @@ internal class ProfileViewModel @Inject constructor(
 
     /** Экран загрузок. */
     private fun navigateToDownloads() = navigationManager.navigate(downloadNavigator.getDownloadsDest())
+
+    private fun navigateToPikPak() = navigationManager.navigate(pikPakNavigator.getPikPakDest())
 
     /** Экран blacklist авторов. */
     private fun navigateToAuthorsBlacklist() = navigationManager.navigate(AuthDestination.AuthorsBlacklist)

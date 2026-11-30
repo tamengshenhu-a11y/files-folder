@@ -24,5 +24,6 @@ dependencies {
     implementation(project(":feature:posts-api"))
     implementation(project(":feature:appUpdate-api"))
     implementation(project(":feature:profile-api"))
+    implementation(project(":feature:pikpak-api"))
     implementation(project(":storage-api"))
 }

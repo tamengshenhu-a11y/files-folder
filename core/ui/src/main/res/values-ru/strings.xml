@@ -267,4 +267,24 @@
     <string name="creators_title">Авторы</string>
 
     <string name="main_api_site_url_label">Адрес API %1$s</string>
+
+    <string name="pikpak_send_post">Отправить в PikPak</string>
+    <string name="pikpak_enqueued_format">В очередь PikPak: %1$d</string>
+    <string name="pikpak_enqueued_nothing">Всё из этого поста уже в очереди.</string>
+    <string name="profile_pikpak">PikPak</string>
+    <string name="favorites_reserve_all_pending">Заявить всех недогруженных авторов</string>
+    <string name="bulk_download_queue_title">Авторов в очереди (%1$d)</string>
+    <string name="bulk_download_queue_show">Показать всю очередь</string>
+    <string name="bulk_download_queue_hide">Скрыть очередь</string>
+    <string name="bulk_download_queue_downloading">качается сейчас</string>
+    <string name="bulk_download_cancel_title">Убрать из очереди</string>
+    <string name="bulk_download_cancel_text">Убрать %1$s из очереди массовой загрузки?</string>
+    <string name="bulk_download_cancel_running">%1$s качается прямо сейчас. Из очереди он уйдёт, но начатую загрузку это не остановит — для этого есть «Остановить все загрузки».</string>
+    <string name="bulk_download_cancel_confirm">Убрать</string>
+    <string name="bulk_download_cancel_dismiss">Оставить</string>
+    <string name="bulk_download_phase_checking">сверяем, что уже выгружено</string>
+    <string name="bulk_download_phase_reading">читаем список постов</string>
+    <string name="bulk_download_phase_unpacking">разбираем архивы в облаке</string>
+    <string name="bulk_download_from_scratch">Начать заново, с самого начала</string>
+    <string name="bulk_download_from_scratch_hint">Не доверяет записям о выгруженном и смотрит каждый пост заново. Для архивов, оставшихся запакованными до того, как за этим начали следить.</string>
 </resources>

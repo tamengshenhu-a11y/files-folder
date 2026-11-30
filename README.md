@@ -40,10 +40,33 @@ Kemonos is focused on everyday mobile usage: quick browsing, comfortable reading
 - 👀 Image previews before opening
 - 🎬 Video previews with metadata
 - ⬇️ Download manager with status filters and controls
+- ☁️ PikPak transfers: download a post locally, then upload it to your PikPak drive
 - 📦 Import/export favorites between devices
 - 🚫 Author blacklist management
 - 🛠️ Advanced settings: UI, downloads, creator tabs order
 - 🌐 Translation settings and model selection
+
+## PikPak transfers
+
+Posts (Pawchive and the other sources) can be pushed to a PikPak drive. Each file
+goes through a two-stage pipeline run by WorkManager, one job per file:
+
+1. the file is downloaded to the device — into `Downloads/Kemonos/<creator>/<post>/`
+   via MediaStore when *Keep the local copy* is on, otherwise into the app cache;
+2. its GCID hash is computed and the file is registered with PikPak. If PikPak
+   already knows the hash, nothing is transferred; otherwise the bytes go to the
+   Aliyun OSS bucket PikPak hands out for that upload.
+
+Stage state is stored in Room, so a killed process or a lost connection resumes
+from where it stopped instead of restarting the whole post. **Profile → PikPak**
+holds the account, the settings (Wi-Fi only, local copy, folder layout, root
+folder) and the queue; the action itself appears in the post menu once an account
+is connected and the feature is enabled.
+
+> PikPak has no public API. The endpoints used here are observed from the
+> official client and are isolated in `PikPakClientConfig`. Password sign-in
+> depends on a captcha signature tied to a client version, so connecting with a
+> **refresh token** is the supported path — it needs no captcha.
 
 ## Screenshots
 

@@ -6,4 +6,6 @@ import su.afk.kemonos.profile.api.domain.IGetProfileDestinationUseCase
 
 class GetGetProfileDestinationUseCase @Inject constructor() : IGetProfileDestinationUseCase {
     override fun getProfileDest(): NavKey = AuthDestination.Profile
+
+    override fun getFavoriteCreatorsDest(): NavKey = AuthDestination.FavoritesTab
 }

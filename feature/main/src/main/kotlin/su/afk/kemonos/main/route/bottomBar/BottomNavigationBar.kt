@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -41,6 +42,7 @@ internal fun BottomNavigationBar(
     val items = listOf(
         BottomTab.CREATORS to Icons.Filled.Groups,
         BottomTab.POSTS to Icons.AutoMirrored.Filled.Article,
+        BottomTab.FAVORITES to Icons.Filled.Star,
         BottomTab.PROFILE to Icons.Filled.AccountCircle,
     )
     val density = LocalDensity.current

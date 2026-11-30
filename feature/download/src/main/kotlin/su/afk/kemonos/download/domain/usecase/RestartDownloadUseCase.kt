@@ -20,6 +20,8 @@ internal class RestartDownloadUseCase @Inject constructor(
             creatorName = trackedDownload.creatorName,
             postId = trackedDownload.postId,
             postTitle = trackedDownload.postTitle,
+            /** Имя уже собрано при первой постановке — пересобирать его нельзя. */
+            overrideName = trackedDownload.fileName,
         )
         if (newId != trackedDownload.downloadId) {
             trackedDownloadsRepository.delete(trackedDownload.downloadId)

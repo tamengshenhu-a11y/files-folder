@@ -51,6 +51,7 @@ internal class ProfileState {
         data class ImportFavorites(val site: SelectedSite, val type: ExportType) : Event
         data class ImportFavoritesFromFile(val fileUri: Uri?) : Event
         data object NavigateToDownloads : Event
+        data object NavigateToPikPak : Event
         data object NavigateToSettings : Event
         data object NavigateToAuthorsBlacklist : Event
         data object NavigateToFaq : Event
