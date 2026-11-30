@@ -14,7 +14,7 @@ data class DriveFileJob(
 /** Во что развернулась одна ссылка. */
 sealed interface DriveExpansion {
     /** @param truncated папка больше предела: взяли первые [DriveExpander.MAX_FILES] файлов. */
-    data class Files(val jobs: List<DriveFileJob>, val truncated: Boolean = false) : DriveExpansion
+    data class Files(val jobs: List<DriveFileJob>, val truncated: Boolean = false, val limited: Int = 0) : DriveExpansion
 
     data object NeedsAccount : DriveExpansion
     data object Gone : DriveExpansion
@@ -66,7 +66,10 @@ class DriveExpander(
          * под именем со страницы просмотра: в списке загрузок он будет с
          * причиной и кнопкой «повторить», когда лимит сбросится.
          */
-        is DriveAnswer.Limited -> DriveExpansion.Files(listOf(DriveFileJob(DriveUri(file), web.nameFromPage(file) ?: file.id)))
+        is DriveAnswer.Limited -> DriveExpansion.Files(
+            listOf(DriveFileJob(DriveUri(file), (web.nameFromPage(file) ?: file.id).replace('/', '_'))),
+            limited = 1,
+        )
         else -> failure(probe)
     }
 

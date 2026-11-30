@@ -692,6 +692,7 @@ private fun Int.toReasonLabel(reason: Int?): String? {
             SourceFailure.NEEDS_ACCOUNT -> stringResource(R.string.downloads_reason_needs_account)
             SourceFailure.ACCOUNT_CONFIRM -> stringResource(R.string.downloads_reason_account_confirm)
             SourceFailure.ACCOUNT_UNAVAILABLE -> stringResource(R.string.downloads_reason_account_unavailable)
+            SourceFailure.LIMITED -> stringResource(R.string.downloads_reason_limited)
             else -> stringResource(R.string.downloads_reason_error_code, reason)
         }
 

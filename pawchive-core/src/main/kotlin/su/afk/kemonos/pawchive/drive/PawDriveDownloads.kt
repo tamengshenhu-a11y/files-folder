@@ -42,6 +42,8 @@ data class DriveCollectReport(
     /** Требуют входа, а для автора решено их не качать. */
     val skipped: Int = 0,
     val failed: Int = 0,
+    /** Файлы, которые Google сейчас не отдаёт: лимит скачиваний (до суток). */
+    val limited: Int = 0,
 )
 
 /** Что передаётся очереди, повторяющей ссылки после решения человека. */
@@ -74,6 +76,7 @@ class PawDriveDownloads @Inject constructor(
     private val tokens: Optional<DriveTokenSource>,
     private val downloadUtil: IDownloadUtil,
     private val uiSettings: IUiSettingsReader,
+    private val index: DriveFileIndex,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -234,6 +237,8 @@ class PawDriveDownloads @Inject constructor(
         var gone = 0
         var skipped = 0
         var failed = 0
+        var limited = 0
+        val keysByPost = HashMap<String, MutableSet<String>>()
 
         suspend fun expand(ref: DriveRef, account: String?): DriveExpansion {
             val key = DriveLinks.keyOf(ref) to account
@@ -298,7 +303,10 @@ class PawDriveDownloads @Inject constructor(
             } else {
                 ""
             }
+            limited += expansion.limited
+            val keys = keysByPost.getOrPut(DriveFileIndex.postKey(context.service, context.creatorId, context.postId)) { HashSet() }
             expansion.jobs.forEach { job ->
+                su.afk.kemonos.pawchive.download.FileIdentity.keyOf(job.uri.encode())?.let(keys::add)
                 files += DrivePlannedFile(
                     url = job.uri.encode(),
                     path = folder + job.path,
@@ -330,6 +338,7 @@ class PawDriveDownloads @Inject constructor(
 
         fun finish(): DriveCollectReport {
             val added = pending.add(waiting)
+            index.record(keysByPost)
             if (waiting.isNotEmpty()) DriveNotice.showWaiting(appContext, pending.all().size)
             /** Один и тот же файл из разных ссылок — один раз, в первом посте. */
             val unique = files.distinctBy { it.url.substringBefore('?') }
@@ -340,6 +349,7 @@ class PawDriveDownloads @Inject constructor(
                 gone = gone,
                 skipped = skipped,
                 failed = failed,
+                limited = limited,
             )
         }
     }

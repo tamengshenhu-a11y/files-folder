@@ -50,6 +50,7 @@ internal object PawDownloadNotifications {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openApp(context))
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setAutoCancel(true)

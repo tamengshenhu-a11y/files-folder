@@ -94,6 +94,12 @@ class DriveWebTest {
             }
             "limited" -> html(exchange, 200, "<html><head><title>Google Drive - Quota exceeded</title></head><body>Sorry, you can&#39;t view or download this file at this time.</body></html>")
             "busy" -> empty(exchange, 429)
+            /** As Google did for a popular file on 2026-11-30: one byte yes, the whole file no. */
+            "popular" -> if (exchange.requestHeaders.getFirst("Range") == "bytes=0-0") {
+                binary(exchange, "application/zip", "attachment; filename=\"popular.zip\"", 75_764_133)
+            } else {
+                html(exchange, 200, "<html><head><title>Google Drive - Quota exceeded</title></head><body>Too many users have viewed or downloaded this file recently.</body></html>")
+            }
             "emptyfile" -> html(exchange, 416, "<html><head><title>Error 416</title></head></html>")
             "htmlfile" -> {
                 exchange.responseHeaders.add("Content-Disposition", "attachment; filename=\"saved page.html\"")
@@ -253,11 +259,17 @@ class DriveWebTest {
     }
 
     @Test
-    fun `a file whose download limit is used up is still listed under its own name`() = runBlocking {
+    fun `a file whose download limit is used up is still listed under its own name, and counted`() = runBlocking {
         val result = DriveExpander(web(), api(), tokens = null).expand(DriveRef.File("limited"), account = null)
 
         result as DriveExpansion.Files
         assertEquals("busy file.zip", result.jobs.single().path)
+        assertEquals(1, result.limited)
+    }
+
+    @Test
+    fun `the limit is seen although one byte of the file would still come`() = runBlocking {
+        assertEquals(DriveAnswer.Limited, web().probeFile(DriveRef.File("popular")))
     }
 
     @Test

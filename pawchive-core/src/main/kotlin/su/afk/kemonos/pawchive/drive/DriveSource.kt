@@ -63,7 +63,12 @@ class DriveSourceResolver @Inject constructor(
                 is DriveRef.Doc -> clients.web.exportUrl(target)
                 else -> return ResolvedSource.Refused(DownloadManager.ERROR_UNKNOWN)
             }
-            return ResolvedSource.Http(address, rejectHtml = true, signInHosts = setOf(DriveHosts.SIGN_IN_HOST))
+            return ResolvedSource.Http(
+                address,
+                rejectHtml = true,
+                signInHosts = setOf(DriveHosts.SIGN_IN_HOST),
+                limitMarkers = LIMIT_MARKERS,
+            )
         }
         val source = tokens.orElse(null) ?: return ResolvedSource.Refused(SourceFailure.ACCOUNT_UNAVAILABLE)
         if (retry) issued.remove(account)?.let { source.invalidate(it) }
@@ -85,4 +90,8 @@ class DriveSourceResolver @Inject constructor(
     }
 
     override fun webUrl(url: String): String? = DriveUri.parse(url)?.webUrl()
+
+    private companion object {
+        val LIMIT_MARKERS = listOf("quota exceeded", "too many users have viewed or downloaded")
+    }
 }

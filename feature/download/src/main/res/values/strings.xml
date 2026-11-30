@@ -34,6 +34,7 @@
     <string name="downloads_reason_account_confirm">Confirm the Google account in the app, then restart.</string>
     <string name="downloads_reason_account_unavailable">Google sign-in is not available in this build or on this device.</string>
     <string name="downloads_reason_unauthorized">The account was refused (401).</string>
+    <string name="downloads_reason_limited">Google Drive: too many people downloaded this file recently. Google lifts the limit within 24 hours; restart it then.</string>
     <string name="downloads_reason_queued_for_wifi">Queued for Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Waiting for network</string>
     <string name="downloads_reason_waiting_to_retry">Waiting to retry</string>

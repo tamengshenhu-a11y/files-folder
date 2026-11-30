@@ -375,7 +375,9 @@ class PawDownloadWorker @AssistedInject constructor(
                 total == 0 && driveReport.waiting == 0 -> appContext.getString(R.string.paw_download_notif_none)
                 else -> appContext.getString(R.string.paw_download_notif_done, total)
             }
-            finish(notificationId, title, done)
+            val driveNote = driveReport.limited.takeIf { it > 0 }
+                ?.let { appContext.getString(R.string.paw_download_notif_drive_limited, it) }
+            finish(notificationId, title, listOfNotNull(done, driveNote).joinToString("\n"))
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

@@ -54,6 +54,12 @@ class InAppTransferSourceTest {
                 empty(exchange, 302)
             }
             "/signin" -> page(exchange)
+            "/quota" -> {
+                val html = "<html><head><title>Google Drive - Quota exceeded</title></head><body>Too many users have viewed or downloaded this file recently.</body></html>".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+                exchange.sendResponseHeaders(200, html.size.toLong())
+                exchange.responseBody.use { it.write(html) }
+            }
             "/realhtml" -> {
                 val html = "<html><body>a saved page</body></html>".toByteArray()
                 exchange.responseHeaders.add("Content-Type", "text/html")
@@ -135,6 +141,15 @@ class InAppTransferSourceTest {
 
         outcome as TransferOutcome.Done
         assertEquals("<html><body>a saved page</body></html>", outcome.file.readText())
+    }
+
+    @Test
+    fun `a download limit page has its own reason`() {
+        val outcome = run(
+            transfer { _, _ -> ResolvedSource.Http("http://127.0.0.1:$port/quota", rejectHtml = true, limitMarkers = listOf("quota exceeded")) },
+        )
+
+        assertEquals(TransferOutcome.Failed(SourceFailure.LIMITED), outcome)
     }
 
     @Test

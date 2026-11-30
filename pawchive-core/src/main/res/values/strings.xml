@@ -91,6 +91,7 @@
     <string name="paw_drive_waiting_title">A Google account is needed</string>
     <string name="paw_drive_waiting_text">%1$d Google Drive links open only with a Google account. Tap to choose one.</string>
     <string name="paw_download_notif_drive">Looking at Google Drive links…</string>
+    <string name="paw_download_notif_drive_limited">%1$d Google Drive files are over Google\'s download limit for now. Restart them from the progress list later (up to 24 hours).</string>
 
     <string name="paw_unavailable_title">Not part of this build</string>
     <string name="paw_unavailable_body">This build only signs in to Pawchive, lists favorite creators, and downloads their files.</string>

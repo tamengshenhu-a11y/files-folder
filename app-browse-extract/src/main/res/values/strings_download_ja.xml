@@ -96,6 +96,7 @@
     <string name="paw_drive_waiting_title">Google アカウントの確認が必要です</string>
     <string name="paw_drive_waiting_text">ログインしないと開けない Google ドライブのリンクが %1$d 件あります。タップしてアカウントを選んでください。</string>
     <string name="paw_download_notif_drive">Google ドライブのリンクを確認しています…</string>
+    <string name="paw_download_notif_drive_limited">Google ドライブの %1$d 件は、Google のダウンロード上限で今は落とせません。時間をおいて(最大 24 時間)「進行状況」からやり直してください。</string>
 
     <string name="paw_unavailable_title">このアプリにはない機能です</string>
     <string name="paw_unavailable_body">このアプリでできるのは、Pawchive へのログイン、お気に入りの作者の表示、そのファイルのダウンロードです。</string>
@@ -167,6 +168,7 @@
     <string name="downloads_reason_account_confirm">アプリで Google アカウントを確認してから、やり直してください。</string>
     <string name="downloads_reason_account_unavailable">このビルドまたはこの端末では Google のログインを使えません。</string>
     <string name="downloads_reason_unauthorized">アカウントが受け付けられませんでした (401)。</string>
+    <string name="downloads_reason_limited">Google ドライブ: このファイルは最近ダウンロードした人が多すぎるため、Google が一時的に止めています(最大 24 時間)。時間をおいて「やり直す」を押してください。</string>
     <string name="downloads_reason_queued_for_wifi">Wi-Fi を待っています</string>
     <string name="downloads_reason_waiting_for_network">ネットワークを待っています</string>
     <string name="downloads_reason_waiting_to_retry">やり直しを待っています</string>

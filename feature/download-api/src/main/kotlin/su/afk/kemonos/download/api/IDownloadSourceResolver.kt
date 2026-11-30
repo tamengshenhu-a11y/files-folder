@@ -41,6 +41,8 @@ sealed interface ResolvedSource {
         val headers: Map<String, String> = emptyMap(),
         val rejectHtml: Boolean = true,
         val signInHosts: Set<String> = emptySet(),
+        /** Слова страницы «лимит исчерпан» (в нижнем регистре): такая страница — [SourceFailure.LIMITED]. */
+        val limitMarkers: List<String> = emptyList(),
     ) : ResolvedSource
 
     /** Сейчас не качается; [reason] станет причиной строки, как код сервера. */
@@ -63,4 +65,7 @@ object SourceFailure {
 
     /** Вход в Google в этой сборке или на этом устройстве недоступен. */
     const val ACCOUNT_UNAVAILABLE = 1503
+
+    /** Лимит скачиваний файла у сервера исчерпан (Google Drive: до суток). Позже получится. */
+    const val LIMITED = 1504
 }

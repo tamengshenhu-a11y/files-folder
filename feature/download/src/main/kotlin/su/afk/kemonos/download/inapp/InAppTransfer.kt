@@ -190,7 +190,9 @@ internal class InAppTransfer(
                  * (`Content-Disposition: attachment`) — его качаем.
                  */
                 if (source.rejectHtml && (code == 200 || code == 206) && response.isHtml() && !response.isAttachment()) {
-                    return Step.Refused(SourceFailure.NOT_A_FILE)
+                    val page = if (source.limitMarkers.isEmpty()) "" else response.peekBody(PAGE_PEEK_BYTES).string().lowercase()
+                    val limited = source.limitMarkers.any { it in page }
+                    return Step.Refused(if (limited) SourceFailure.LIMITED else SourceFailure.NOT_A_FILE)
                 }
                 val append = when {
                     code == 206 && have > 0 -> {
@@ -288,6 +290,7 @@ internal class InAppTransfer(
 
     internal companion object {
         const val HTTP_UNAUTHORIZED = 401
+        const val PAGE_PEEK_BYTES = 64L * 1024
 
         /** Сервер занят или просит подождать: повторить позже, а не бросить. */
         val BUSY_CODES = setOf(429, 500, 502, 503, 504)

@@ -34,6 +34,7 @@
     <string name="downloads_reason_account_confirm">Подтвердите учётную запись Google в приложении и перезапустите.</string>
     <string name="downloads_reason_account_unavailable">Вход в Google в этой сборке или на этом устройстве недоступен.</string>
     <string name="downloads_reason_unauthorized">Учётную запись не пустили (401).</string>
+    <string name="downloads_reason_limited">Google Drive: этот файл недавно скачивали слишком многие. Google снимает ограничение в течение суток — тогда перезапустите.</string>
     <string name="downloads_reason_queued_for_wifi">Ожидает Wi-Fi</string>
     <string name="downloads_reason_waiting_for_network">Ожидание сети</string>
     <string name="downloads_reason_waiting_to_retry">Ожидание повтора</string>

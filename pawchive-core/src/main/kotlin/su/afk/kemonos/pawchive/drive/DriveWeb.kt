@@ -67,7 +67,7 @@ data class DriveFolderPage(val title: String?, val entries: List<DriveEntry>)
  * Файл: `drive.usercontent.google.com/download?…&confirm=t` — с `confirm=t`
  * Google сразу отдаёт и большой файл, который не может проверить на вирусы,
  * без промежуточной страницы с формой (её всё равно разбираем, если придёт).
- * Чтобы узнать имя и размер, просим один байт.
+ * Имя и размер — из заголовков ответа на запрос с начала файла; само тело не читается.
  *
  * Папка: `drive.google.com/embeddedfolderview?id=` — простой HTML со всеми
  * пунктами (обычная страница папки показывает без JavaScript только 50).
@@ -128,7 +128,7 @@ class DriveWeb(
         }
     }
 
-    /** Один байт файла: доступен ли, как называется и сколько весит. */
+    /** Начало файла: доступен ли, как называется и сколько весит. */
     private suspend fun probe(start: String): DriveAnswer<DriveFileInfo> {
         var url = start
         repeat(MAX_HOPS) {
@@ -186,7 +186,12 @@ class DriveWeb(
                 .header("User-Agent", userAgent)
                 .header("Accept-Language", "en")
                 .header("Accept-Encoding", "identity")
-                .apply { if (range) header("Range", "bytes=0-0") }
+                /**
+                 * Открытый диапазон, а не один байт: страницу «лимит скачиваний
+                 * исчерпан» Google показывает только запросу файла целиком, а
+                 * на `bytes=0-0` отвечает байтом (проверено 2026-11-30). Тело файла не читается.
+                 */
+                .apply { if (range) header("Range", "bytes=0-") }
                 .build()
             runCatching {
                 client.newCall(request).execute().use { response ->

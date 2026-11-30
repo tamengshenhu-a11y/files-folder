@@ -60,6 +60,7 @@ class PostsViewModel @AssistedInject constructor(
     private val settings: PawSettingsStore,
     private val ledger: su.afk.kemonos.pawchive.download.PawFileLedger,
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
+    private val driveIndex: su.afk.kemonos.pawchive.drive.DriveFileIndex,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -90,6 +91,8 @@ class PostsViewModel @AssistedInject constructor(
             withContext(Dispatchers.IO) { ledger.size() }
             ledger.count.collect { markDownloaded() }
         }
+        /** Очередь разобрала ссылки Drive: у постов прибавились файлы. */
+        viewModelScope.launch { driveIndex.version.collect { markDownloaded() } }
     }
 
     /**
@@ -104,7 +107,12 @@ class PostsViewModel @AssistedInject constructor(
             val snapshot = _state.value
             val marks = withContext(Dispatchers.IO) {
                 snapshot.posts.mapNotNull { post ->
-                    val keys = post.fileKeys(snapshot.defaultKinds)
+                    val drive = if (su.afk.kemonos.pawchive.download.PawFileKind.DRIVE in snapshot.defaultKinds) {
+                        driveIndex.keysFor(post.service, post.userId, post.id)
+                    } else {
+                        emptySet()
+                    }
+                    val keys = post.fileKeys(snapshot.defaultKinds) + drive
                     if (keys.isEmpty()) return@mapNotNull null
                     val have = keys.count(ledger::containsKey)
                     if (have == 0) null else post.id to (have to keys.size)
