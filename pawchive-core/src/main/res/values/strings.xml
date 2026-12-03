@@ -127,4 +127,17 @@
     <string name="paw_settings_ledger_clear">Forget downloaded files</string>
     <string name="paw_settings_ledger_cleared">Forgotten. The next download fetches what is missing on disk.</string>    <string name="paw_download_notif_none">No matching files</string>
     <string name="paw_download_notif_missing">Post not found</string>
+    <string name="paw_download_notif_unavailable">%1$d were skipped: the source no longer has them.</string>
+    <string name="paw_post_all_unavailable">Gone from the server (%1$d), nothing to get</string>
+    <string name="paw_post_unavailable_suffix"> · %1$d gone from the server</string>
+    <string name="paw_settings_unavailable">Files skipped as gone from the source: %1$d</string>
+    <string name="paw_settings_unavailable_hint">The source answered that these do not exist (404), and Google Drive links that were deleted. They are not requested again and do not count in the posts list. Forget them if the source got them back.</string>
+    <string name="paw_settings_unavailable_clear">Forget skipped files</string>
+    <string name="paw_settings_unavailable_cleared">Forgotten. The next download tries them again.</string>
+    <string name="paw_download_notif_waiting_slot">Waiting for a free download slot (%1$d files queued so far)</string>
+    <string name="paw_download_notif_server_pause">The server asked for a pause: waiting about %1$d s more (%2$d files queued so far)</string>
+    <string name="paw_download_notif_recheck">Checking the posts left for last (%1$d of %2$d)</string>
+    <string name="paw_download_notif_posts_gone">%1$d posts could not be had (asked again at the end); %2$d of their files are written down and not asked for again.</string>
+    <string name="paw_download_notif_recovered">%1$d posts left for last could be had after all.</string>
+    <string name="paw_download_notif_post_gone">%1$d files were not asked for: the other files of their posts were gone from the server (checked again next time).</string>
 </resources>

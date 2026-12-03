@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import su.afk.kemonos.browseextract.ui.LocalStatusColors
 import java.io.File
+import su.afk.kemonos.ui.scroll.rememberRememberedScrollState
 
 /**
  * @param rootPath the download root, so paths can be shown from there down.
@@ -77,7 +78,7 @@ fun UnpackDialog(
             )
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberRememberedScrollState("unpack-dialog"))) {
                 state.creator?.let {
                     Text(
                         "作者フォルダ  $it",

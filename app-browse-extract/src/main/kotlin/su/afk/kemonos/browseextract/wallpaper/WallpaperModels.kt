@@ -3,18 +3,26 @@ package su.afk.kemonos.browseextract.wallpaper
 import kotlinx.serialization.Serializable
 
 /**
- * One picture: an absolute file path ("/storage/emulated/0/…") or a
- * content:// address kept from the system file picker.
+ * One picture, GIF or video: an absolute file path ("/storage/emulated/0/…")
+ * or a content:// address kept from the system file picker.
  */
 typealias ImageRef = String
+
+/** How the wallpaper shows a file: drawn once, drawn frame by frame, or played. */
+enum class WpMediaKind { STILL, ANIMATED, VIDEO }
 
 /** A hand-picked set of pictures, in the order they were added. */
 @Serializable
 data class WpAlbum(val id: String, val name: String, val images: List<ImageRef> = emptyList())
 
-/** A folder whose pictures are read again every time it is used. */
+/**
+ * A folder whose files are read again every time it is used.
+ *
+ * @param recursive its subfolders too, as one flat list: a creator's folder
+ * with a folder per post.
+ */
 @Serializable
-data class WpFolder(val path: String)
+data class WpFolder(val path: String, val recursive: Boolean = false)
 
 /** What the wallpaper is taking pictures from. */
 @Serializable

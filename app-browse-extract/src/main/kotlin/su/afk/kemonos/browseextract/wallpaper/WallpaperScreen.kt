@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -74,6 +74,8 @@ import su.afk.kemonos.browseextract.ui.EmptyNote
 import su.afk.kemonos.browseextract.ui.LocalFileImageLoader
 import su.afk.kemonos.browseextract.ui.Numeric
 import java.io.File
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
+import su.afk.kemonos.ui.scroll.rememberRememberedScrollState
 
 /** The wallpaper menu: albums and folders to show, when to change, and how it looks. */
 @Composable
@@ -114,6 +116,8 @@ fun WallpaperScreen(vm: WallpaperViewModel) {
         is WpPage.EditSchedule -> ScheduleEditor(page.schedule, page.isNew, data, vm)
         is WpPage.PickPictures -> PicturePicker(ui, onConfirm = { vm.confirmPicked(page.albumId) }, vm = vm)
         WpPage.ChooseFolder -> FolderChooser(ui, vm)
+        WpPage.ChooseCreators -> CreatorChooser(ui, vm)
+        is WpPage.CreatorFiles -> CreatorFilesPage(page, ui, vm)
         null -> Tabs(ui, data, vm)
     }
 }
@@ -178,7 +182,7 @@ private fun AlbumsTab(ui: WpUi, data: WpData, vm: WallpaperViewModel) {
                 body = "＋ でアルバムを作り、画像を追加してから「開始」を押すと、その画像が順に壁紙になります。切り替えの時間は「スケジュール」、見た目は「設定」で決めます。",
             )
         } else {
-            LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(state = rememberRememberedListState("wp-albums", data.albums.size), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(data.albums, key = { it.id }) { album ->
                     val source = WpSource.Album(album.id)
                     SourceCard(
@@ -221,15 +225,16 @@ private fun FoldersTab(ui: WpUi, data: WpData, vm: WallpaperViewModel) {
         if (data.folders.isEmpty()) {
             EmptyNote(
                 title = "フォルダがありません",
-                body = "＋ でフォルダを選ぶと、その中の画像が壁紙になります。中身が増えればそのまま使われます。閲覧メニューでフォルダを長押ししても追加できます。",
+                body = "＋ でフォルダを選ぶと、その中の画像・GIF・動画が壁紙になります。中身が増えればそのまま使われます。" +
+                    "「作者フォルダから」では作者をいくつでも選び、投稿のフォルダをまとめた一覧から選べます。閲覧メニューでフォルダを長押ししても追加できます。",
             )
         } else {
-            LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(state = rememberRememberedListState("wp-folders", data.folders.size), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(data.folders, key = { it.path }) { folder ->
                     val source = WpSource.Folder(folder.path)
                     SourceCard(
                         title = File(folder.path).name,
-                        subtitle = "${ui.covers[source]?.second ?: 0} 枚   ${shortStoragePath(folder.path)}",
+                        subtitle = "${ui.covers[source]?.second ?: 0} 件   ${shortStoragePath(folder.path)}" + if (folder.recursive) "(中のフォルダも含む)" else "",
                         cover = ui.covers[source]?.first,
                         active = data.active == source,
                         onOpen = { vm.open(WpPage.Folder(folder.path)) },
@@ -239,8 +244,19 @@ private fun FoldersTab(ui: WpUi, data: WpData, vm: WallpaperViewModel) {
                 }
             }
         }
-        FloatingActionButton(onClick = { vm.open(WpPage.ChooseFolder) }, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp)) {
-            Icon(Icons.Default.Add, contentDescription = "フォルダを追加")
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.ExtendedFloatingActionButton(
+                onClick = { vm.open(WpPage.ChooseCreators) },
+                icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                text = { Text("作者フォルダから") },
+            )
+            FloatingActionButton(onClick = { vm.open(WpPage.ChooseFolder) }) {
+                Icon(Icons.Default.Add, contentDescription = "フォルダを追加")
+            }
         }
     }
     removing?.let { folder ->
@@ -339,7 +355,7 @@ fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () ->
 private fun ScheduleTab(ui: WpUi, data: WpData, vm: WallpaperViewModel) {
     val context = LocalContext.current
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(state = rememberRememberedListState("wp-schedule", data.schedules.size + 3), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item(key = "interval") { IntervalCard(data.interval, vm::setInterval) }
             item(key = "times-title") {
                 Text("決まった時刻に変える", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 6.dp, top = 8.dp))
@@ -463,7 +479,7 @@ private fun IntervalCard(interval: WpInterval, onChange: (WpInterval) -> Unit) {
 @Composable
 private fun SettingsTab(ui: WpUi, data: WpData, vm: WallpaperViewModel) {
     val s = data.settings
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberRememberedScrollState("wp-settings")).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SettingsCard("見た目") {
             Text("暗さ  ${s.dim}%", style = MaterialTheme.typography.bodyMedium.merge(Numeric))
             Slider(value = s.dim.toFloat(), onValueChange = { v -> vm.updateSettings { it.copy(dim = v.toInt()) } }, valueRange = 0f..90f)

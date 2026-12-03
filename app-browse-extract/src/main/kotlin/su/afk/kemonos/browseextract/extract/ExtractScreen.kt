@@ -52,6 +52,7 @@ import su.afk.kemonos.browseextract.ui.TileBadge
 import su.afk.kemonos.browseextract.ui.formatDate
 import su.afk.kemonos.browseextract.ui.formatSize
 import java.io.File
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 private fun ArchiveFilter.label() = when (this) {
     ArchiveFilter.WAITING -> "未解凍"
@@ -135,7 +136,12 @@ fun ExtractScreen(
                         "パスワードが分からなかったものがここに残ります。",
                 )
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+                /** Each filter (and the search) keeps its own place. */
+                val listState = rememberRememberedListState(
+                    if (state.query.isBlank()) "extract|${state.filter}" else "extract-search",
+                    state.groups.sumOf { it.second.size + 1 },
+                )
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 12.dp)) {
                     state.groups.forEach { (creator, items) ->
                         stickyHeader(key = "h:$creator") {
                             Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {

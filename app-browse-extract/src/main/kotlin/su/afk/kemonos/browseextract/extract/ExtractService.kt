@@ -131,10 +131,13 @@ class ExtractService @Inject constructor(
         val beside = archive.absoluteFile.parentFile?.listFiles().orEmpty()
             .filter { it.isFile && it.extension.equals("txt", ignoreCase = true) }
             .mapNotNull { TextFiles.read(it) }
-        return (typed + passwords.passwordsFor(creator) + ZipPasswordCandidates.from(postTexts + beside))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        return PasswordBook.candidates(
+            typed = typed,
+            own = passwords.passwordsFor(creator),
+            fromTexts = ZipPasswordCandidates.from(postTexts + beside),
+            /** Filed under another name, or the archive is outside the download folder and has no creator. */
+            others = passwords.allPasswords(),
+        )
     }
 
     private fun readSettings() = ExtractSettings(

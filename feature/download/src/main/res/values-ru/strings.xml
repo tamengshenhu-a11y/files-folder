@@ -27,7 +27,7 @@
     <string name="downloads_reason_unhandled_http_code">Неподдерживаемый HTTP-код</string>
     <string name="downloads_reason_unknown_error">Неизвестная ошибка</string>
     <string name="downloads_reason_error_code">Ошибка %1$d</string>
-    <string name="downloads_reason_not_found">Не найден (404). Сам этот файл больше не повторяется.</string>
+    <string name="downloads_reason_not_found">На сервере его нет (404). Повтор не поможет, поэтому следующие загрузки его пропускают.</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
     <string name="downloads_reason_not_a_file">Вместо файла пришла веб-страница (у Google Drive — возможно, исчерпан лимит скачиваний). Повторите позже.</string>
     <string name="downloads_reason_needs_account">Файл открывается только после входа в учётную запись Google.</string>
@@ -59,4 +59,5 @@
     <string name="downloads_password_needed">Нужен пароль. Архив остался на устройстве.</string>
     <string name="downloads_password_label">Пароль архива</string>
     <string name="downloads_password_retry">Распаковать</string>
+    <string name="downloads_status_gone">Недоступен</string>
 </resources>

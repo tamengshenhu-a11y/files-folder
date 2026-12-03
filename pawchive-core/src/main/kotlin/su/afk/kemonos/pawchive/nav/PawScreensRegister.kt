@@ -57,6 +57,7 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
 
             PostsScreen(
                 state = state,
+                memoryKey = "${key.service}|${key.creatorId}",
                 onBack = viewModel::back,
                 onRefresh = viewModel::refresh,
                 onLoadMore = viewModel::loadMore,
@@ -109,6 +110,7 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
                 onRefreshStorage = viewModel::refreshStorage,
                 onStorageRoot = viewModel::setPlaceAtStorageRoot,
                 onClearLedger = viewModel::clearLedger,
+                onClearUnavailable = viewModel::clearUnavailable,
                 onOpenDriveAccounts = {
                     viewModel.driveAccountsIntent(settingsContext)?.let(settingsContext::startActivity)
                 },

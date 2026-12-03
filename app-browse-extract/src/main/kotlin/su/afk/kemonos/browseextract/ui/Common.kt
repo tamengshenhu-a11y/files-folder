@@ -47,6 +47,11 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 
 fun formatSize(bytes: Long): String = when {
     bytes < 0 -> "…"
@@ -98,6 +103,8 @@ fun FormatTile(
             }
             file != null && (family == FormatFamily.IMAGE || family == FormatFamily.GIF || family == FormatFamily.VIDEO) ->
                 Thumbnail(file, extension, family, size, shape)
+            file != null && su.afk.kemonos.browseextract.layers.LayerFiles.isLayeredName(file.name) ->
+                LayeredThumbnail(file, extension, family, size, shape)
             else -> ExtensionBlock(extension, family, size, shape, raised = badge != TileBadge.NONE)
         }
         if (badge != TileBadge.NONE) {
@@ -174,6 +181,42 @@ private fun Thumbnail(file: File, extension: String, family: FormatFamily?, size
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+/**
+ * PSD and CLIP: the picture saved in the file (the same small picture the
+ * Edit list shows), with the format named in a corner so it still reads as a
+ * layered file and not a plain image.
+ */
+@Composable
+private fun LayeredThumbnail(file: File, extension: String, family: FormatFamily?, size: Dp, shape: RoundedCornerShape) {
+    val context = LocalContext.current
+    val image by produceState<ImageBitmap?>(null, file.path) {
+        value = su.afk.kemonos.browseextract.layers.LayerThumbs.load(context, file)?.asImageBitmap()
+    }
+    Box(Modifier.fillMaxSize().clip(shape)) {
+        ExtensionBlock(extension, family, size, shape)
+        image?.let { picture ->
+            Image(
+                picture,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().background(Color(0xFFEDEDED)),
+            )
+            if (size >= 40.dp) {
+                Text(
+                    extension.uppercase(),
+                    color = Color.White,
+                    fontSize = (size.value / 7f).coerceIn(9f, 13f).sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(bottomEnd = size / 8))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
     }
 }
 

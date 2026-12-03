@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +33,7 @@ import su.afk.kemonos.pawchive.download.PawFileKind
 import su.afk.kemonos.pawchive.download.labelRes
 import su.afk.kemonos.preferences.ui.DownloadFolderMode
 import su.afk.kemonos.ui.presenter.baseScreen.CenterBackTopBar
+import su.afk.kemonos.ui.scroll.rememberRememberedScrollState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +55,7 @@ internal fun PawSettingsScreen(
     onRefreshStorage: () -> Unit,
     onStorageRoot: (Boolean) -> Unit = {},
     onClearLedger: () -> Unit = {},
+    onClearUnavailable: () -> Unit = {},
     onOpenDriveAccounts: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -78,7 +79,7 @@ internal fun PawSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberRememberedScrollState("paw-settings"))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -166,6 +167,19 @@ internal fun PawSettingsScreen(
             }
             if (state.message == "ledger-cleared") {
                 Text(stringResource(R.string.paw_settings_ledger_cleared), style = MaterialTheme.typography.bodySmall)
+            }
+
+            Text(stringResource(R.string.paw_settings_unavailable, state.unavailable), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                stringResource(R.string.paw_settings_unavailable_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onClearUnavailable, enabled = state.unavailable > 0) {
+                Text(stringResource(R.string.paw_settings_unavailable_clear))
+            }
+            if (state.message == "unavailable-cleared") {
+                Text(stringResource(R.string.paw_settings_unavailable_cleared), style = MaterialTheme.typography.bodySmall)
             }
 
             Text(stringResource(R.string.paw_settings_default_kinds), style = MaterialTheme.typography.bodyMedium)

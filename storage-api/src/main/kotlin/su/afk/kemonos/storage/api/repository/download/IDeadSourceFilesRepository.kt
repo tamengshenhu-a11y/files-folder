@@ -1,5 +1,7 @@
 package su.afk.kemonos.storage.api.repository.download
 
+import kotlinx.coroutines.flow.Flow
+
 /**
  * Память о файлах, которых у источника больше нет.
  *
@@ -17,6 +19,12 @@ interface IDeadSourceFilesRepository {
     suspend fun deadAmong(urls: List<String>): Set<String>
 
     suspend fun count(): Int
+
+    /** Все списанные ссылки: сверять файлы по их сути, а не по точному адресу. */
+    suspend fun allUrls(): List<String>
+
+    /** Сколько списано; меняется с каждой новой записью — экраны по нему обновляются. */
+    fun observeCount(): Flow<Int>
 
     /** Забыть всё: на случай, если источник вернул файлы на место. */
     suspend fun clear()

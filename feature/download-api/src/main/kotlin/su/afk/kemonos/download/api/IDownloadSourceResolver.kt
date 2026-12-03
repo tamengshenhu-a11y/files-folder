@@ -69,3 +69,37 @@ object SourceFailure {
     /** Лимит скачиваний файла у сервера исчерпан (Google Drive: до суток). Позже получится. */
     const val LIMITED = 1504
 }
+
+/** Что значит неудача для того, кто захочет файл ещё раз. */
+enum class FailureKind {
+    /** Файла у источника нет и не будет: повтор не поможет, дальше его пропускают. */
+    GONE,
+
+    /** Не вышло сейчас (лимит, перебой, сеть): позже получится. */
+    LATER,
+
+    /** Нужен человек: выбрать или подтвердить учётную запись. */
+    NEEDS_YOU,
+}
+
+/**
+ * Чем «не скачать» отличается от «не скачалось».
+ *
+ * Скачать нельзя только то, чего у источника нет: 404 и 410. Pawchive так
+ * отвечает на файлы, удалённые со всех его серверов (n1–n4 проверены), Google
+ * Drive — на удалённые. Всё остальное — 429, 5xx, обрывы, лимит Drive,
+ * страница вместо файла — проходит само, и такие файлы пробуются снова.
+ */
+object DownloadFailures {
+    val GONE_CODES: Set<Int> = setOf(404, 410)
+
+    fun kindOf(reason: Int?): FailureKind = when (reason) {
+        in GONE_CODES -> FailureKind.GONE
+        SourceFailure.NEEDS_ACCOUNT,
+        SourceFailure.ACCOUNT_CONFIRM,
+        SourceFailure.ACCOUNT_UNAVAILABLE -> FailureKind.NEEDS_YOU
+        else -> FailureKind.LATER
+    }
+
+    fun isGone(reason: Int?): Boolean = reason in GONE_CODES
+}

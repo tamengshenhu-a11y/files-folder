@@ -49,6 +49,8 @@ internal class InAppDownloader @Inject constructor(
     private val completion: dagger.Lazy<DownloadCompletionHandler>,
     /** Ссылки вида `gdrive://`: запрос за ними решается перед каждой попыткой. */
     private val sources: java.util.Optional<IDownloadSourceResolver>,
+    /** Where the "busy" answers go, for the queue to pause that server ([su.afk.kemonos.download.util.DownloadUtil]). */
+    private val pauses: su.afk.kemonos.download.util.ServerPauses,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val rows = ConcurrentHashMap<Long, InAppRow>()
@@ -81,10 +83,25 @@ internal class InAppDownloader @Inject constructor(
                 if (resolver != null && resolver.handles(url)) resolver.resolve(url, retry)
                 else ResolvedSource.Http(url, rejectHtml = false)
             },
+            onBusy = { url, retryAfter ->
+                val server = if (resolver != null && resolver.handles(url)) SERVER_DRIVE_NAME else SERVER_SOURCE_NAME
+                pauses.asked(server, System.currentTimeMillis(), retryAfter)
+                /** The source asked to slow down: ask less often from now on, not only after the pause. */
+                if (server == SERVER_SOURCE_NAME) {
+                    SourceRequestPacer.gap.busy()
+                    android.util.Log.i(TAG, "source busy (retry-after ${retryAfter?.div(1000)}s): one request every ${SourceRequestPacer.gap.currentMs()} ms now")
+                }
+            },
         )
     }
 
     fun isInApp(id: Long): Boolean = id >= ID_BASE
+
+    /** null: no resolver bound. */
+    private fun resolverHandles(url: String): Boolean? = sources.orElse(null)?.handles(url)
+
+    /** The address of one of this downloader's rows; null for others' (or before the log is read). */
+    fun urlOf(id: Long): String? = rows[id]?.url
 
     /**
      * Ставит файл и сразу начинает качать: место и очередь к серверу уже
@@ -175,6 +192,7 @@ internal class InAppDownloader @Inject constructor(
             val ended = System.currentTimeMillis()
             when (outcome) {
                 is TransferOutcome.Done -> update(id) {
+                    if (resolverHandles(row.url) == false) SourceRequestPacer.gap.went()
                     it.copy(
                         status = DownloadManager.STATUS_SUCCESSFUL,
                         reason = 0,
@@ -273,5 +291,9 @@ internal class InAppDownloader @Inject constructor(
         private const val PREFS = "inapp_downloads"
         private const val KEY_NEXT_ID = "next_id"
         private const val TAG = "KemonosBulk"
+
+        /** The same names as the queue's ([su.afk.kemonos.download.util.DownloadUtil]). */
+        const val SERVER_SOURCE_NAME = "source"
+        const val SERVER_DRIVE_NAME = "drive"
     }
 }

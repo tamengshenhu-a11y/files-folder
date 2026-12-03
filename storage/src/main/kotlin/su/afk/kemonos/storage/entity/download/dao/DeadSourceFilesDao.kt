@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 import su.afk.kemonos.storage.entity.download.DeadSourceFileEntity
 
 @Dao
@@ -23,6 +24,12 @@ internal interface DeadSourceFilesDao {
 
     @Query("SELECT COUNT(*) FROM dead_source_files")
     suspend fun count(): Int
+
+    @Query("SELECT url FROM dead_source_files")
+    suspend fun allUrls(): List<String>
+
+    @Query("SELECT COUNT(*) FROM dead_source_files")
+    fun observeCount(): Flow<Int>
 
     @Query("DELETE FROM dead_source_files")
     suspend fun clear()

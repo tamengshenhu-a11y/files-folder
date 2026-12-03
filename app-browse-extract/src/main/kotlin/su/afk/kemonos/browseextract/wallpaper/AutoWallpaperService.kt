@@ -40,20 +40,21 @@ class AutoWallpaperService : WallpaperService() {
     private inner class AutoEngine : Engine() {
         private val controller = WallpaperController.from(this@AutoWallpaperService)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
-        @Volatile private var frame: Bitmap? = null
-        @Volatile private var backdrop: Bitmap? = null
+        /** Pictures, GIFs and videos all go to the screen through OpenGL ([WallpaperGl]). */
+        private var renderer: WallpaperGl? = null
         private var surfaceWidth = 0
         private var surfaceHeight = 0
-        private var xOffset = 0.5f
         private var visible = false
         private var tapCount = 0
         private var lastTapAt = 0L
 
-
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            renderer = WallpaperGl(this@AutoWallpaperService, surfaceHolder).apply {
+                onVideoFailed = { ref -> if (!isPreview) controller.skipUnreadable(ref) }
+                onVideoReady = { if (!isPreview) controller.markReadable() }
+            }
             /** Unlock and interval live in the controller: once for the app, not once per engine. */
             if (!isPreview) controller.engineStarted()
             /** Redraw whenever the picture, its crop or the look settings change. */
@@ -68,36 +69,40 @@ class AutoWallpaperService : WallpaperService() {
         override fun onDestroy() {
             scope.cancel()
             if (!isPreview) controller.engineStopped()
-            frame?.recycle()
-            backdrop?.recycle()
+            renderer?.release()
+            renderer = null
             super.onDestroy()
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            renderer?.surfaceChanged(width, height)
             if (width != surfaceWidth || height != surfaceHeight) {
                 surfaceWidth = width
                 surfaceHeight = height
                 scope.launch { reload() }
-            } else {
-                draw()
             }
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            /** The video player and GL let go of the surface before the system takes it back. */
+            renderer?.surfaceDestroyed()
+            super.onSurfaceDestroyed(holder)
         }
 
         override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) {
             super.onSurfaceRedrawNeeded(holder)
-            draw()
+            renderer?.redraw()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
-            if (isPreview) {
-                if (visible) draw()
-                return
-            }
+            /** Moving pictures stop while nobody sees them: no battery spent on a hidden home screen. */
+            renderer?.visible = visible
+            if (isPreview) return
             val settings = controller.store.data.value.settings
             if (visible) {
-                if (settings.changeOnHomeShown) controller.nextFromEvent() else draw()
+                if (settings.changeOnHomeShown) controller.nextFromEvent()
             } else if (settings.changeOnHomeHidden) {
                 /** Changed while hidden, so the new picture is ready when the home screen comes back. */
                 controller.nextFromEvent()
@@ -105,8 +110,8 @@ class AutoWallpaperService : WallpaperService() {
         }
 
         override fun onOffsetsChanged(xOffset: Float, yOffset: Float, xStep: Float, yStep: Float, xPixels: Int, yPixels: Int) {
-            this.xOffset = xOffset
-            if (controller.store.data.value.settings.size == WpSize.SCROLLABLE) draw()
+            renderer?.xOffset = xOffset
+            if (controller.store.data.value.settings.size == WpSize.SCROLLABLE) renderer?.redraw()
         }
 
         /** Taps on empty home screen space arrive as commands from the launcher. */
@@ -133,62 +138,50 @@ class AutoWallpaperService : WallpaperService() {
 
         // ---- picture ------------------------------------------------------------------------
 
+        private fun kindOf(ref: ImageRef): WpMediaKind? =
+            if (ref.startsWith("content://")) WallpaperStore.kindOf(ref, runCatching { contentResolver.getType(Uri.parse(ref)) }.getOrNull())
+            else WallpaperStore.kindOf(ref)
+
         private fun reload() {
+            val renderer = renderer ?: return
             if (surfaceWidth <= 0 || surfaceHeight <= 0) return
             val data = controller.store.data.value
             val settings = data.settings
+            renderer.settings = settings
             val ref = data.current
+            val crop = ref?.let { data.crops[it]?.get(settings.size) }
+            when (ref?.let(::kindOf)) {
+                WpMediaKind.VIDEO -> {
+                    renderer.showVideo(ref, crop)
+                    return
+                }
+                WpMediaKind.ANIMATED -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    val drawable = runCatching {
+                        val source = if (ref.startsWith("content://")) {
+                            android.graphics.ImageDecoder.createSource(contentResolver, Uri.parse(ref))
+                        } else {
+                            android.graphics.ImageDecoder.createSource(File(ref))
+                        }
+                        android.graphics.ImageDecoder.decodeDrawable(source)
+                    }.getOrNull()
+                    if (drawable != null) {
+                        if (!isPreview) controller.markReadable()
+                        renderer.showAnimated(drawable, crop)
+                        return
+                    }
+                    /** Unreadable as an animation: tried as a still below (its first frame). */
+                }
+                else -> Unit
+            }
             val scrollable = settings.size == WpSize.SCROLLABLE
             /** Scrollable: as wide as tall, like the menu's crop for that mode. */
             val targetWidth = if (scrollable) max(surfaceHeight, surfaceWidth) else surfaceWidth
             val targetHeight = surfaceHeight
-            val crop = ref?.let { data.crops[it]?.get(settings.size) }
             val loaded = ref?.let { WallpaperBitmaps.load(this@AutoWallpaperService, it, crop, targetWidth, targetHeight, settings) }
             if (ref != null && !isPreview) {
                 if (loaded == null) controller.skipUnreadable(ref) else controller.markReadable()
             }
-            val oldFrame = frame
-            val oldBackdrop = backdrop
-            frame = loaded?.first
-            backdrop = loaded?.second
-            draw()
-            if (oldFrame != null && oldFrame !== frame) oldFrame.recycle()
-            if (oldBackdrop != null && oldBackdrop !== backdrop) oldBackdrop.recycle()
-        }
-
-        @Synchronized
-        private fun draw() {
-            val holder = surfaceHolder ?: return
-            val canvas = runCatching { holder.lockHardwareCanvas() }.getOrNull()
-                ?: runCatching { holder.lockCanvas() }.getOrNull() ?: return
-            try {
-                canvas.drawColor(Color.BLACK)
-                val settings = controller.store.data.value.settings
-                backdrop?.takeIf { !it.isRecycled }?.let { blur ->
-                    canvas.drawBitmap(blur, null, Rect(0, 0, canvas.width, canvas.height), paint)
-                }
-                frame?.takeIf { !it.isRecycled }?.let { bitmap ->
-                    canvas.drawBitmap(bitmap, null, placement(bitmap, canvas, settings), paint)
-                }
-                if (settings.dim > 0) {
-                    canvas.drawColor(Color.argb((settings.dim.coerceIn(0, 100) * 2.55f).roundToInt(), 0, 0, 0))
-                }
-            } finally {
-                runCatching { holder.unlockCanvasAndPost(canvas) }
-            }
-        }
-
-        /** Where the picture goes: centred; when wider than the screen, moved with the home pages. */
-        private fun placement(bitmap: Bitmap, canvas: Canvas, settings: WpSettings): RectF {
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            val left = if (w > canvas.width && settings.size == WpSize.SCROLLABLE) {
-                -(w - canvas.width) * xOffset
-            } else {
-                (canvas.width - w) / 2f
-            }
-            val top = (canvas.height - h) / 2f
-            return RectF(left, top, left + w, top + h)
+            renderer.showStill(loaded?.first, loaded?.second)
         }
     }
 

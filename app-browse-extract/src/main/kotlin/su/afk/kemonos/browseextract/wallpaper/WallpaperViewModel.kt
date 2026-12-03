@@ -34,7 +34,24 @@ sealed interface WpPage {
     data class EditSchedule(val schedule: WpSchedule, val isNew: Boolean) : WpPage
     data class PickPictures(val albumId: String) : WpPage
     data object ChooseFolder : WpPage
+
+    /** Creator folders of the save folder, one or several. */
+    data object ChooseCreators : WpPage
+
+    /** The files of [creators] one creator at a time ([index]), their post folders taken away. */
+    data class CreatorFiles(val creators: List<String>, val index: Int) : WpPage
 }
+
+/** A creator folder in the picker: its name, where it is, how many wallpaper files it holds in all. */
+data class CreatorChoice(val name: String, val path: String, val files: Int)
+
+/** One creator's files as one flat folder, for choosing. */
+data class VirtualFolder(
+    val path: String,
+    val files: List<ImageRef> = emptyList(),
+    val selected: Set<ImageRef> = emptySet(),
+    val loading: Boolean = true,
+)
 
 /** A folder being browsed in one of the pickers. */
 data class PickerFolder(
@@ -66,6 +83,9 @@ data class WpUi(
     val ourWallpaperActive: Boolean = false,
     val exactAlarms: Boolean = true,
     val picker: PickerFolder? = null,
+    val creators: List<CreatorChoice>? = null,
+    val chosenCreators: Set<String> = emptySet(),
+    val virtual: VirtualFolder? = null,
     val crop: CropState? = null,
     /** Set when the system's live wallpaper screen should open; cleared once opened. */
     val openChooser: Boolean = false,
@@ -118,6 +138,9 @@ class WallpaperViewModel @Inject constructor(
             it.copy(
                 pages = it.pages.dropLast(1),
                 picker = if (closing is WpPage.PickPictures || closing == WpPage.ChooseFolder) null else it.picker,
+                creators = if (closing == WpPage.ChooseCreators) null else it.creators,
+                chosenCreators = if (closing == WpPage.ChooseCreators) emptySet() else it.chosenCreators,
+                virtual = if (closing is WpPage.CreatorFiles) null else it.virtual,
                 crop = if (closing is WpPage.Crop) null else it.crop,
             )
         }
@@ -132,6 +155,8 @@ class WallpaperViewModel @Inject constructor(
             is WpPage.Crop -> loadCrop(page.ref)
             is WpPage.PickPictures -> if (_ui.value.picker == null) browsePicker(startDir())
             WpPage.ChooseFolder -> if (_ui.value.picker == null) browsePicker(startDir())
+            WpPage.ChooseCreators -> if (_ui.value.creators == null) loadCreators()
+            is WpPage.CreatorFiles -> loadVirtual(page.creators[page.index])
             is WpPage.EditSchedule -> Unit
         }
     }
@@ -250,6 +275,94 @@ class WallpaperViewModel @Inject constructor(
         /** Kept in name order, folder by folder: the order they were browsed is not meaningful. */
         store.addToAlbum(albumId, chosen.sortedWith { a, b -> NaturalOrder.compare(a, b) })
         back()
+    }
+
+    // ---- creator folders --------------------------------------------------------------
+
+    /** The creator folders under the save folder, at the depth its layout puts them. */
+    private fun loadCreators() {
+        viewModelScope.launch {
+            val layout = root.current()
+            val found = withContext(Dispatchers.IO) {
+                val depth = layout.creatorDepth ?: 0
+                var level = if (layout.atStorageRoot) {
+                    layout.root.listFiles().orEmpty().filter { it.isDirectory && root.isShownAtTop(layout, it) }
+                } else {
+                    layout.root.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
+                }
+                repeat(depth) {
+                    level = level.flatMap { dir -> dir.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") } }
+                }
+                level.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
+                    .map { dir -> CreatorChoice(dir.name, dir.absolutePath, WallpaperStore.picturesUnder(dir.absolutePath).size) }
+                    .filter { it.files > 0 }
+            }
+            _ui.update { it.copy(creators = found) }
+        }
+    }
+
+    fun toggleCreator(path: String) = _ui.update { s ->
+        s.copy(chosenCreators = if (path in s.chosenCreators) s.chosenCreators - path else s.chosenCreators + path)
+    }
+
+    /** On to the chosen creators' files, one creator after another, in the list's order. */
+    fun confirmCreators() {
+        val order = _ui.value.creators.orEmpty().map { it.path }
+        val chosen = order.filter { it in _ui.value.chosenCreators }
+        if (chosen.isEmpty()) return
+        open(WpPage.CreatorFiles(chosen, 0))
+    }
+
+    private fun loadVirtual(path: String) {
+        if (_ui.value.virtual?.path == path) return
+        _ui.update { it.copy(virtual = VirtualFolder(path)) }
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { WallpaperStore.picturesUnder(path) }
+            _ui.update { s -> if (s.virtual?.path == path) s.copy(virtual = s.virtual.copy(files = files, loading = false)) else s }
+        }
+    }
+
+    fun toggleVirtual(ref: ImageRef) = _ui.update { s ->
+        val v = s.virtual ?: return@update s
+        s.copy(virtual = v.copy(selected = if (ref in v.selected) v.selected - ref else v.selected + ref))
+    }
+
+    fun selectAllVirtual(all: Boolean) = _ui.update { s ->
+        val v = s.virtual ?: return@update s
+        s.copy(virtual = v.copy(selected = if (all) v.files.toSet() else emptySet()))
+    }
+
+    /**
+     * This creator done: the chosen files go into an album named after the
+     * creator ([wholeFolder]: the creator's folder itself, subfolders and
+     * all, so later downloads join in). Then the next chosen creator.
+     */
+    fun finishCreator(page: WpPage.CreatorFiles, wholeFolder: Boolean) {
+        val v = _ui.value.virtual ?: return
+        val name = File(v.path).name
+        when {
+            wholeFolder -> store.addFolder(v.path, recursive = true)
+            v.selected.isNotEmpty() -> {
+                val album = store.albumNamed(name)
+                /** In the folder's own order, not the order they were tapped. */
+                store.addToAlbum(album, v.files.filter { it in v.selected })
+            }
+        }
+        val next = page.index + 1
+        _ui.update { it.copy(pages = it.pages.dropLast(1), virtual = null) }
+        if (next < page.creators.size) {
+            open(page.copy(index = next))
+        } else {
+            /** All done: out of the creator picker as well, to where it started. */
+            _ui.update { s ->
+                s.copy(
+                    pages = s.pages.filterNot { it == WpPage.ChooseCreators },
+                    creators = null,
+                    chosenCreators = emptySet(),
+                    tab = if (wholeFolder) WpTab.FOLDERS else WpTab.ALBUMS,
+                )
+            }
+        }
     }
 
     fun confirmFolder() {

@@ -1,6 +1,5 @@
 package su.afk.kemonos.pawchive.home
 
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Close
@@ -62,6 +61,7 @@ import su.afk.kemonos.preferences.domainResolver.LocalDomainResolver
 import su.afk.kemonos.preferences.domainResolver.mediaUrlSchemeByService
 import su.afk.kemonos.ui.presenter.baseScreen.CenterBackTopBar
 import su.afk.kemonos.ui.uiUtils.format.buildCreatorAvatarUrl
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -128,7 +128,15 @@ internal fun CreatorsScreen(
                 } else {
                     searched.filter { indexed["${it.service}:${it.id}"] == scrubLetter }
                 }
-                val listState = rememberLazyListState()
+                /**
+                 * Где остановился список, помнится между запусками: свой у каждой
+                 * сортировки, поиска и буквы указателя.
+                 */
+                val listState = rememberRememberedListState(
+                    "paw-creators|${state.sort}|${query.trim()}|${scrubLetter ?: ""}",
+                    visible.size + 1,
+                    ready = visible.isNotEmpty(),
+                )
                 /**
                  * Новый запрос — с начала списка: прежняя позиция в отфильтрованном
                  * списке ничего не значит. Только новый: эффект запускается и при

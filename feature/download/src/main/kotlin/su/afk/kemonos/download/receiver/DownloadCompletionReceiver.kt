@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import su.afk.kemonos.download.domain.usecase.DownloadFeeder
+import su.afk.kemonos.download.api.DownloadFailures
 import su.afk.kemonos.download.api.IDownloadCompletionListener
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
 import su.afk.kemonos.storage.api.repository.download.IDeadSourceFilesRepository
@@ -101,7 +102,7 @@ internal class DownloadCompletionHandler @Inject constructor(
          * Коды ответа источника загрузчик кладёт в ту же графу, что и свои
          * причины отказа, но без пересечений: свои у него меньше тысячи.
          */
-        if (snapshot.reason !in GONE_CODES) return
+        if (!DownloadFailures.isGone(snapshot.reason)) return
 
         val url = snapshot.remoteUri?.takeIf { it.isNotBlank() } ?: return
 
@@ -114,9 +115,6 @@ internal class DownloadCompletionHandler @Inject constructor(
     }
 
     private companion object {
-        /** Нет и не будет: удалён или спрятан навсегда. */
-        val GONE_CODES = setOf(404, 410)
-
         /** Сколько держать процесс ради раздачи ждущих: несколько постановок с паузой в секунду между ними. */
         const val FEED_BUDGET_MS = 8_000L
     }

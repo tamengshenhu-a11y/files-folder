@@ -77,6 +77,8 @@ class PawDriveDownloads @Inject constructor(
     private val downloadUtil: IDownloadUtil,
     private val uiSettings: IUiSettingsReader,
     private val index: DriveFileIndex,
+    /** Ссылки и файлы, которых у Google больше нет: их не открываем. */
+    private val unavailable: su.afk.kemonos.pawchive.download.PawUnavailableFiles,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -101,7 +103,7 @@ class PawDriveDownloads @Inject constructor(
     ): DriveCollectReport {
         if (!supported || postsInOrder.isEmpty()) return DriveCollectReport()
         val texts = textsOf(service, creatorId, postsInOrder, stillCurrent)
-        val run = Run(creatorName = creatorName, prefixed = !hasPostFolder())
+        val run = Run(creatorName = creatorName, prefixed = !hasPostFolder(), goneKeys = unavailable.keys())
         for (post in postsInOrder) {
             if (!stillCurrent()) break
             val text = texts[post.id] ?: continue
@@ -130,7 +132,7 @@ class PawDriveDownloads @Inject constructor(
      */
     suspend fun collectRetry(retry: DriveRetry, stillCurrent: () -> Boolean): DriveCollectReport {
         if (!supported || retry.links.isEmpty()) return DriveCollectReport()
-        val run = Run(creatorName = retry.links.first().creatorName, prefixed = !hasPostFolder())
+        val run = Run(creatorName = retry.links.first().creatorName, prefixed = !hasPostFolder(), goneKeys = unavailable.keys())
         for (link in retry.links) {
             if (!stillCurrent()) break
             val ref = DriveRefText.decode(link.ref) ?: continue
@@ -227,8 +229,12 @@ class PawDriveDownloads @Inject constructor(
 
     private enum class Outcome { TAKEN, WAITING, GONE, SKIPPED, FAILED }
 
-    /** Обход одной очереди: одна и та же папка из многих постов листается один раз. */
-    private inner class Run(val creatorName: String, val prefixed: Boolean) {
+    /**
+     * Обход одной очереди: одна и та же папка из многих постов листается один раз.
+     *
+     * @param goneKeys ключи [su.afk.kemonos.pawchive.download.FileIdentity] того, чего у источника нет.
+     */
+    private inner class Run(val creatorName: String, val prefixed: Boolean, val goneKeys: Set<String>) {
         val expander = DriveExpander(clients.web, clients.api, tokens.orElse(null))
         val cache = HashMap<Pair<String, String?>, DriveExpansion>()
         val files = mutableListOf<DrivePlannedFile>()
@@ -239,6 +245,9 @@ class PawDriveDownloads @Inject constructor(
         var failed = 0
         var limited = 0
         val keysByPost = HashMap<String, MutableSet<String>>()
+
+        /** Ссылки, которые этот обход нашёл удалёнными: записываются в конце. */
+        val newlyGone = LinkedHashSet<String>()
 
         suspend fun expand(ref: DriveRef, account: String?): DriveExpansion {
             val key = DriveLinks.keyOf(ref) to account
@@ -253,20 +262,28 @@ class PawDriveDownloads @Inject constructor(
             return result
         }
 
-        suspend fun resolve(ref: DriveRef, context: PostContext): Outcome =
-            when (val open = expand(ref, null)) {
+        suspend fun resolve(ref: DriveRef, context: PostContext): Outcome {
+            /** Удалена, как выяснил прошлый обход: Google про неё больше не спрашиваем. */
+            val linkUrl = goneLinkUrl(ref)
+            if (su.afk.kemonos.pawchive.download.FileIdentity.keyOf(linkUrl) in goneKeys) return Outcome.GONE.also { gone++ }
+            return when (val open = expand(ref, null)) {
                 is DriveExpansion.Files -> add(open, context)
                 DriveExpansion.NeedsAccount -> when (val decision = decide(accounts.current(), context.creatorKey)) {
                     DriveDecision.Skip -> Outcome.SKIPPED.also { skipped++ }
                     DriveDecision.Ask -> wait(ref, context, PendingReason.NEEDS_ACCOUNT, null)
                     is DriveDecision.Use -> resolveWith(ref, context, decision.accounts, decision.remember)
                 }
-                DriveExpansion.Gone -> Outcome.GONE.also { gone++ }
+                /** Без входа Google ответил 404: удалена. Закрытая отвечает иначе (вход, 401, 403). */
+                DriveExpansion.Gone -> {
+                    newlyGone += linkUrl
+                    Outcome.GONE.also { gone++ }
+                }
                 else -> {
                     android.util.Log.i(TAG, "drive link not taken: $open")
                     Outcome.FAILED.also { failed++ }
                 }
             }
+        }
 
         /** Учётные записи по очереди: первая, у которой есть доступ. */
         suspend fun resolveWith(ref: DriveRef, context: PostContext, order: List<String>, remember: Boolean): Outcome {
@@ -336,7 +353,8 @@ class PawDriveDownloads @Inject constructor(
             return Outcome.WAITING
         }
 
-        fun finish(): DriveCollectReport {
+        suspend fun finish(): DriveCollectReport {
+            newlyGone.forEach { unavailable.markGone(it) }
             val added = pending.add(waiting)
             index.record(keysByPost)
             if (waiting.isNotEmpty()) DriveNotice.showWaiting(appContext, pending.all().size)
@@ -355,6 +373,12 @@ class PawDriveDownloads @Inject constructor(
     }
 
     companion object {
+        /**
+         * Запись об удалённой ссылке: не файл для загрузчика, а сама ссылка
+         * (папка тоже), — `gdrive://link/folder:<id>`.
+         */
+        internal fun goneLinkUrl(ref: DriveRef): String = DriveUri.SCHEME + "link/" + DriveLinks.keyOf(ref)
+
         private const val TAG = "PawchiveDrive"
         private const val PROBE_URL = "gdrive://file/probe"
         private const val SEARCH_TEXT = "google.com"

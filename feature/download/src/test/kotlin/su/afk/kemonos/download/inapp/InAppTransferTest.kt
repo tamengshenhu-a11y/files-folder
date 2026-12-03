@@ -3,6 +3,9 @@ package su.afk.kemonos.download.inapp
 import android.app.DownloadManager
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -26,6 +29,7 @@ class InAppTransferTest {
     private val body = ByteArray(300_000) { (it * 31 % 251).toByte() }
     private val requests = Collections.synchronizedList(mutableListOf<Seen>())
     private val busyLeft = AtomicInteger(0)
+    @Volatile private var shortRetryAfter = false
     private val cutOnce = AtomicInteger(0)
 
     private data class Seen(val path: String, val range: String?, val userAgent: String?, val encoding: String?)
@@ -54,7 +58,7 @@ class InAppTransferTest {
                 exchange.close()
             }
             "/busy" -> if (busyLeft.getAndDecrement() > 0) {
-                exchange.responseHeaders.add("Retry-After", "42")
+                exchange.responseHeaders.add("Retry-After", if (shortRetryAfter) "10" else "42")
                 exchange.sendResponseHeaders(503, -1)
                 exchange.close()
             } else {
@@ -70,6 +74,14 @@ class InAppTransferTest {
                 serve(exchange, range)
             }
             "/norange" -> serve(exchange, null)
+            "/stall" -> {
+                /** Promises the file, sends a little, then says nothing: a connection gone quiet. */
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.write(body, 0, 1000)
+                exchange.responseBody.flush()
+                Thread.sleep(8_000)
+                exchange.close()
+            }
             else -> serve(exchange, range)
         }
     }
@@ -127,6 +139,29 @@ class InAppTransferTest {
     }
 
     @Test
+    fun `stopping a download that hangs in a read ends it at once, not after the read timeout`() {
+        val transfer = InAppTransfer(
+            client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build(),
+            userAgent = "ua",
+            waitTurn = {},
+            network = { NetworkState.READY },
+            sleep = {},
+        )
+        val took = runBlocking {
+            val job = launch(Dispatchers.IO) {
+                transfer.run(url("/stall"), File(dir, "stall.bin"), wifiOnly = false, turnTaken = true) { states += it }
+            }
+            /** Until the first bytes are in: it is now blocked in a read. */
+            while (states.none { it.status == DownloadManager.STATUS_RUNNING }) kotlinx.coroutines.delay(20)
+            kotlinx.coroutines.delay(300)
+            val started = System.nanoTime()
+            job.cancelAndJoin()
+            (System.nanoTime() - started) / 1_000_000
+        }
+        assertTrue("stopping took $took ms", took < 2_000)
+    }
+
+    @Test
     fun `continues an interrupted file from where it stopped`() {
         val target = File(dir, "a/b/file.bin")
         target.parentFile!!.mkdirs()
@@ -148,6 +183,16 @@ class InAppTransferTest {
         /** Повторы — тоже запросы к серверу: каждый ждёт очереди. */
         assertEquals(2, turns.get())
         assertTrue(states.any { it.status == DownloadManager.STATUS_PAUSED && it.reason == DownloadManager.PAUSED_WAITING_TO_RETRY })
+    }
+
+    @Test
+    fun `a short Retry-After that keeps coming back is waited out longer each time`() {
+        busyLeft.set(4)
+        shortRetryAfter = true
+        val done = run("/busy") as TransferOutcome.Done
+        assertArrayEquals(body, done.file.readBytes())
+        /** "Retry after 10 s" four times: 10, 20, 40, 80 s. */
+        assertEquals(listOf(10_000L, 20_000L, 40_000L, 80_000L), sleeps)
     }
 
     @Test

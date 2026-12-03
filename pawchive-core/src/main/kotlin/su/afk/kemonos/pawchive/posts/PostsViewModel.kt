@@ -45,8 +45,8 @@ data class PostsState(
     /** Режим выбора: касание отмечает пост, а не открывает его. */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
-    /** Пост -> (скачано, всего) по видам файлов по умолчанию. Нет записи — скачанного нет. */
-    val downloaded: Map<String, Pair<Int, Int>> = emptyMap(),
+    /** Пост -> сколько скачано по видам файлов по умолчанию. Нет записи — ни скачанного, ни списанного. */
+    val downloaded: Map<String, PostMark> = emptyMap(),
 )
 
 @HiltViewModel(assistedFactory = PostsViewModel.Factory::class)
@@ -61,6 +61,7 @@ class PostsViewModel @AssistedInject constructor(
     private val ledger: su.afk.kemonos.pawchive.download.PawFileLedger,
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
     private val driveIndex: su.afk.kemonos.pawchive.drive.DriveFileIndex,
+    private val unavailable: su.afk.kemonos.pawchive.download.PawUnavailableFiles,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -78,6 +79,10 @@ class PostsViewModel @AssistedInject constructor(
     /** Объявлено до init: init уже может запустить пересчёт. */
     private var markJob: Job? = null
 
+    /** Файлы, которых у источника нет: в счёт поста не входят. */
+    @Volatile
+    private var goneKeys: Set<String> = emptySet()
+
     init {
         viewModelScope.launch {
             settings.local.collect { prefs ->
@@ -93,6 +98,13 @@ class PostsViewModel @AssistedInject constructor(
         }
         /** Очередь разобрала ссылки Drive: у постов прибавились файлы. */
         viewModelScope.launch { driveIndex.version.collect { markDownloaded() } }
+        /** Очередь узнала, что файла у источника нет: пост, где он был последним, становится скачанным. */
+        viewModelScope.launch {
+            unavailable.observeKeys().collect { keys ->
+                goneKeys = keys
+                markDownloaded()
+            }
+        }
     }
 
     /**
@@ -105,6 +117,7 @@ class PostsViewModel @AssistedInject constructor(
         markJob?.cancel()
         markJob = viewModelScope.launch {
             val snapshot = _state.value
+            val gone = goneKeys
             val marks = withContext(Dispatchers.IO) {
                 snapshot.posts.mapNotNull { post ->
                     val drive = if (su.afk.kemonos.pawchive.download.PawFileKind.DRIVE in snapshot.defaultKinds) {
@@ -113,9 +126,7 @@ class PostsViewModel @AssistedInject constructor(
                         emptySet()
                     }
                     val keys = post.fileKeys(snapshot.defaultKinds) + drive
-                    if (keys.isEmpty()) return@mapNotNull null
-                    val have = keys.count(ledger::containsKey)
-                    if (have == 0) null else post.id to (have to keys.size)
+                    PostMark.of(keys, ledger::containsKey, gone)?.let { post.id to it }
                 }.toMap()
             }
             _state.update { it.copy(downloaded = marks) }
@@ -173,11 +184,11 @@ class PostsViewModel @AssistedInject constructor(
 
     /** Все загруженные на сейчас посты; дальше по ленте листать придётся самому. */
     fun selectAllLoaded() = _state.update { state ->
-        /** Скачанные целиком не выбираются: повторно их всё равно не скачать. */
-        val notDone = state.posts.filter { post ->
-            val mark = state.downloaded[post.id]
-            mark == null || mark.first < mark.second
-        }
+        /**
+         * Скачанные целиком не выбираются: повторно их всё равно не скачать. Как
+         * и посты, где остались только файлы, которых у источника нет.
+         */
+        val notDone = state.posts.filter { post -> state.downloaded[post.id]?.complete != true }
         state.copy(selected = notDone.map { it.id }.toSet())
     }
 

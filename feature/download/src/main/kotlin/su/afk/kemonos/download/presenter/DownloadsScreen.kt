@@ -73,6 +73,7 @@ import su.afk.kemonos.ui.shared.ShareActions
 import java.io.File
 import kotlin.math.ln
 import kotlin.math.pow
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,6 +138,7 @@ internal fun DownloadsScreen(
             }
         } else {
             LazyColumn(
+                state = rememberRememberedListState("downloads|${state.selectedFilter}", filteredItems.size),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -370,7 +372,12 @@ private fun DownloadItemCard(
             AssistChip(
                 onClick = {},
                 enabled = true,
-                label = { Text(text = item.status.toStatusLabel()) },
+                label = {
+                    Text(
+                        text = if (item.isGone) stringResource(R.string.downloads_status_gone)
+                        else item.status.toStatusLabel(),
+                    )
+                },
             )
 
             if (item.note?.startsWith("password-needed:") == true) {
@@ -685,7 +692,7 @@ private fun Int.toReasonLabel(reason: Int?): String? {
             DownloadManager.ERROR_TOO_MANY_REDIRECTS -> stringResource(R.string.downloads_reason_too_many_redirects)
             DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> stringResource(R.string.downloads_reason_unhandled_http_code)
             DownloadManager.ERROR_UNKNOWN -> stringResource(R.string.downloads_reason_unknown_error)
-            404 -> stringResource(R.string.downloads_reason_not_found)
+            404, 410 -> stringResource(R.string.downloads_reason_not_found)
             401 -> stringResource(R.string.downloads_reason_unauthorized)
             in 400..599 -> stringResource(R.string.downloads_reason_http, reason)
             SourceFailure.NOT_A_FILE -> stringResource(R.string.downloads_reason_not_a_file)

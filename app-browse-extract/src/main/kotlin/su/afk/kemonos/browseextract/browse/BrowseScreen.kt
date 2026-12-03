@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -75,6 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import su.afk.kemonos.browseextract.files.Entry
 import su.afk.kemonos.browseextract.files.FormatFamily
+import kotlinx.coroutines.flow.debounce
+import su.afk.kemonos.ui.scroll.ScrollMemory
+import su.afk.kemonos.ui.scroll.ScrollSpot
+import su.afk.kemonos.ui.scroll.RememberPosition
 import su.afk.kemonos.browseextract.files.SortKey
 import su.afk.kemonos.browseextract.ui.AccessNeeded
 import su.afk.kemonos.browseextract.ui.EmptyNote
@@ -86,6 +91,7 @@ import su.afk.kemonos.browseextract.ui.formatSize
 import su.afk.kemonos.browseextract.ui.openExternally
 import su.afk.kemonos.browseextract.ui.shareFile
 import java.io.File
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 @Composable
 fun BrowseScreen(
@@ -94,6 +100,8 @@ fun BrowseScreen(
     onUnpack: (File) -> Unit,
     onGrantAccess: () -> Unit,
     onAddWallpaperFolder: (String) -> Unit = {},
+    /** A PSD or CLIP file tapped: opens in the Edit menu. */
+    onEditLayers: (File) -> Unit = {},
 ) {
     val context = LocalContext.current
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -139,6 +147,16 @@ fun BrowseScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
+                                /** What this app's folder takes of the whole storage. */
+                                if (state.folderBytes >= 0) {
+                                    Text(
+                                        "${if (state.atStorageRoot) "保存先" else state.rootName} ${formatSize(state.folderBytes)}" +
+                                            " (${usagePercent(state.folderBytes, state.totalBytes)})",
+                                        style = MaterialTheme.typography.labelSmall.merge(Numeric),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -147,7 +165,13 @@ fun BrowseScreen(
                             Icon(Icons.Default.Tune, contentDescription = "表示するフォルダを選ぶ")
                         }
                     }
-                    ViewMenu(grid = state.grid, below = state.gridBelow, onChoose = vm::setView)
+                    ViewMenu(
+                        grid = state.grid,
+                        below = state.gridBelow,
+                        onChoose = vm::setView,
+                        previewReversed = state.previewReversed,
+                        onPreviewReversed = vm::setPreviewReversed,
+                    )
                 }
                 if (searching) {
                     OutlinedTextField(
@@ -196,10 +220,10 @@ fun BrowseScreen(
                     body = if (state.filter.isActive) "形式や名前の絞り込みを外すと、${state.totalInFolder} 件すべてが表示されます。"
                     else "上の階層に戻るには、戻る操作か左上のフォルダ名を使います。",
                 )
-                state.grid -> Grid(state, onOpen = { entry -> openEntry(entry, vm, onUnpack, context) }, onUnpack, context)
+                state.grid -> Grid(state, onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) }, onUnpack, context, vm.scrollMemory)
                 else -> ListBody(
                     state = state,
-                    onOpen = { entry -> openEntry(entry, vm, onUnpack, context) },
+                    onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) },
                     onPreview = { folder, file ->
                         when (file.family) {
                             FormatFamily.IMAGE, FormatFamily.GIF -> vm.openPreview(folder.path, file)
@@ -209,6 +233,7 @@ fun BrowseScreen(
                     },
                     onUnpack = onUnpack,
                     context = context,
+                    memory = vm.scrollMemory,
                 )
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
@@ -232,11 +257,18 @@ fun BrowseScreen(
     }
 }
 
-private fun openEntry(entry: Entry, vm: BrowseViewModel, onUnpack: (File) -> Unit, context: android.content.Context) {
+private fun openEntry(
+    entry: Entry,
+    vm: BrowseViewModel,
+    onUnpack: (File) -> Unit,
+    onEditLayers: (File) -> Unit,
+    context: android.content.Context,
+) {
     when {
         entry.isDirectory -> vm.open(entry)
         entry.family == FormatFamily.IMAGE || entry.family == FormatFamily.GIF -> vm.open(entry)
         entry.family == FormatFamily.ARCHIVE -> onUnpack(File(entry.path))
+        su.afk.kemonos.browseextract.layers.LayerFiles.isLayeredName(entry.name) -> onEditLayers(File(entry.path))
         else -> openExternally(context, File(entry.path))
     }
 }
@@ -399,7 +431,7 @@ private fun EarlierFolders(places: List<EarlierPlace>, saveFolder: String, onMov
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 360.dp), state = rememberRememberedListState("browse-move", places.size)) {
                         items(places, key = { it.from.absolutePath }) { place ->
                             val checked = place.from.absolutePath in chosen
                             Row(
@@ -457,7 +489,7 @@ private fun TopFolderPicker(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                LazyColumn(Modifier.heightIn(max = 420.dp), state = rememberRememberedListState("browse-roots", choices.size)) {
                     items(choices, key = { it.first }) { (name, shown) ->
                         Row(
                             Modifier
@@ -485,8 +517,19 @@ private fun ListBody(
     onPreview: (folder: Entry, file: Entry) -> Unit,
     onUnpack: (File) -> Unit,
     context: android.content.Context,
+    memory: ScrollMemory? = null,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
+    val key = ScrollMemory.folderKey(state.rootPath, state.path, grid = false)
+    val listState = androidx.compose.runtime.key(key) { androidx.compose.foundation.lazy.rememberLazyListState() }
+    RememberPosition(
+        key = key,
+        /** After the strips: they make rows taller, and a position put back earlier would land a row off. */
+        ready = !state.loading && state.entries.isNotEmpty() && state.previewsReady,
+        memory = memory,
+        restore = { spot -> listState.scrollToItem(spot.index.coerceIn(0, state.entries.lastIndex), spot.offset) },
+        current = { ScrollSpot(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) },
+    )
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(vertical = 4.dp)) {
         items(
             state.entries,
             key = { it.path },
@@ -541,6 +584,9 @@ private fun ListBody(
                     badges = state.badges,
                     onFile = { file -> onPreview(entry, file) },
                     onMore = { onOpen(entry) },
+                    /** From the strip's own order: the switch flips a moment before the files do. */
+                    memoryKey = ScrollMemory.stripKey(entry.path) + if (preview.reversed) "|r" else "",
+                    memory = memory,
                 )
             }
             }
@@ -558,8 +604,26 @@ private fun PreviewStrip(
     badges: Map<String, TileBadge>,
     onFile: (Entry) -> Unit,
     onMore: () -> Unit,
+    memoryKey: String? = null,
+    memory: ScrollMemory? = null,
 ) {
+    /**
+     * One row state per order: a lazy row keeps its first visible file in view
+     * across a reorder, so a reused state would open the reversed strip
+     * scrolled to its far end.
+     */
+    val rowState = androidx.compose.runtime.key(memoryKey) { androidx.compose.foundation.lazy.rememberLazyListState() }
+    if (memoryKey != null) {
+        RememberPosition(
+            key = memoryKey,
+            ready = preview.files.isNotEmpty(),
+            memory = memory,
+            restore = { spot -> rowState.scrollToItem(spot.index.coerceIn(0, preview.files.size), spot.offset) },
+            current = { ScrollSpot(rowState.firstVisibleItemIndex, rowState.firstVisibleItemScrollOffset) },
+        )
+    }
     LazyRow(
+        state = rowState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -600,12 +664,25 @@ private fun PreviewStrip(
 
 private val PREVIEW_TILE = 88.dp
 
+/** "24%", or "0.3%" below one percent, so a small folder does not read as nothing. */
+internal fun usagePercent(part: Long, whole: Long): String {
+    if (whole <= 0) return "-"
+    val p = part * 100.0 / whole
+    return if (p < 1 && part > 0) "%.1f%%".format(p) else "${kotlin.math.round(p).toInt()}%"
+}
+
 /**
  * List or tiles. The choice is kept for this folder; the "below" items make
  * it the choice for every folder under this one as well.
  */
 @Composable
-private fun ViewMenu(grid: Boolean, below: Boolean, onChoose: (ViewMode, Boolean) -> Unit) {
+private fun ViewMenu(
+    grid: Boolean,
+    below: Boolean,
+    onChoose: (ViewMode, Boolean) -> Unit,
+    previewReversed: Boolean = false,
+    onPreviewReversed: (Boolean) -> Unit = {},
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
@@ -633,13 +710,30 @@ private fun ViewMenu(grid: Boolean, below: Boolean, onChoose: (ViewMode, Boolean
             HorizontalDivider()
             Choice("一覧（ここから下すべて）", ViewMode.LIST, true, Icons.AutoMirrored.Filled.ViewList)
             Choice("タイル（ここから下すべて）", ViewMode.GRID, true, Icons.Default.GridView)
+            HorizontalDivider()
+            /** Only the strip of files under each folder: the list keeps its order. */
+            DropdownMenuItem(
+                text = { Text("フォルダ下のファイルを逆順に表示") },
+                leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                trailingIcon = { if (previewReversed) Icon(Icons.Default.Check, contentDescription = "オン") },
+                onClick = {
+                    onPreviewReversed(!previewReversed)
+                    open = false
+                },
+            )
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Grid(state: BrowseState, onOpen: (Entry) -> Unit, onUnpack: (File) -> Unit, context: android.content.Context) {
+private fun Grid(
+    state: BrowseState,
+    onOpen: (Entry) -> Unit,
+    onUnpack: (File) -> Unit,
+    context: android.content.Context,
+    memory: ScrollMemory? = null,
+) {
     /**
      * Cell size is worked out once for the whole grid, not with a
      * BoxWithConstraints per cell: that would be a subcomposition per item.
@@ -649,8 +743,18 @@ private fun Grid(state: BrowseState, onOpen: (Entry) -> Unit, onUnpack: (File) -
         val gap = 8.dp
         val columns = ((maxWidth - padding * 2 + gap) / (112.dp + gap)).toInt().coerceAtLeast(2)
         val cell = (maxWidth - padding * 2 - gap * (columns - 1)) / columns
+        val key = ScrollMemory.folderKey(state.rootPath, state.path, grid = true)
+        val gridState = androidx.compose.runtime.key(key) { androidx.compose.foundation.lazy.grid.rememberLazyGridState() }
+        RememberPosition(
+            key = key,
+            ready = !state.loading && state.entries.isNotEmpty(),
+            memory = memory,
+            restore = { spot -> gridState.scrollToItem(spot.index.coerceIn(0, state.entries.lastIndex), spot.offset) },
+            current = { ScrollSpot(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) },
+        )
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
+            state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(padding),
             horizontalArrangement = Arrangement.spacedBy(gap),

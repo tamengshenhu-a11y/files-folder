@@ -72,6 +72,7 @@ class DebugDownloadReceiver : BroadcastReceiver() {
     @Inject lateinit var pawPosts: su.afk.kemonos.pawchive.posts.PawPostsRepository
     @Inject lateinit var driveClients: su.afk.kemonos.pawchive.drive.DriveClients
     @Inject lateinit var pawDrive: su.afk.kemonos.pawchive.drive.PawDriveDownloads
+    @Inject lateinit var navigationManager: su.afk.kemonos.navigation.NavigationManager
 
     private val noComment = CommentDomain(
         id = "0",
@@ -99,6 +100,8 @@ class DebugDownloadReceiver : BroadcastReceiver() {
                     "driveauth" -> driveAuth(intent)
                     "driveprobe" -> driveProbe(intent)
                     "driveretry" -> driveRetry(intent)
+                    "posts" -> openPosts(intent)
+                    "realbatch" -> realBatch(intent)
                     else -> single(intent)
                 }
             } catch (error: Exception) {
@@ -397,6 +400,53 @@ class DebugDownloadReceiver : BroadcastReceiver() {
         sweeps.forEach { Log.i(TAG, "  sweep ${it.id} state=${it.state} attempts=${it.runAttemptCount}") }
         val journal = File(context.filesDir, "paw-unpack-pending.txt")
         Log.i(TAG, "  unpack journal: ${if (journal.isFile) journal.readText().trim().ifEmpty { "(empty)" } else "(none)"}")
+    }
+
+    /**
+     * Opens a creator's posts in the Download menu's creators tab without a
+     * Pawchive login (the list comes from the public API), for trying the
+     * real post and download screens on a test phone:
+     *
+     *   ... --es action posts --es service fanbox --es creatorId <id> --es creatorName <name>
+     */
+    /**
+     * Real posts by id, as a selection from the posts list would hand them over
+     * (the real source, the real worker):
+     *   ... --es action realbatch --es service fanbox --es creatorId 1000 --es creatorName name
+     *       --es ids "2000,2001" [--es kinds IMAGE,GIF]
+     */
+    private suspend fun realBatch(intent: Intent) {
+        val service = intent.getStringExtra("service") ?: return
+        val creatorId = intent.getStringExtra("creatorId") ?: return
+        val name = intent.getStringExtra("creatorName") ?: creatorId
+        val ids = intent.getStringExtra("ids")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val kinds = intent.getStringExtra("kinds")?.split(',')?.mapNotNull { k -> PawFileKind.entries.firstOrNull { it.name == k.trim() } }?.toSet()
+            ?: setOf(PawFileKind.IMAGE)
+        val found = ids.mapNotNull { id -> pawPosts.findPost(service, creatorId, id).also { if (it == null) Log.w(TAG, "realbatch: no post $id") } }
+        if (found.isEmpty()) return
+        val path = handoff.saveMany(found)
+        scheduler.enqueue(
+            PawDownloadRequest(
+                service = service,
+                creatorId = creatorId,
+                creatorName = name,
+                postId = null,
+                kinds = kinds,
+                batchPath = path,
+            )
+        )
+        Log.i(TAG, "realbatch enqueued ${found.size} posts kinds=$kinds")
+    }
+
+    private fun openPosts(intent: Intent) {
+        val service = intent.getStringExtra("service") ?: return
+        val creatorId = intent.getStringExtra("creatorId") ?: return
+        val name = intent.getStringExtra("creatorName") ?: creatorId
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            navigationManager.switchTab(su.afk.kemonos.navigation.tab.BottomTab.FAVORITES)
+            navigationManager.navigate(su.afk.kemonos.pawchive.PawDestination.Posts(service = service, creatorId = creatorId, creatorName = name))
+            Log.i(TAG, "opened posts of $service/$creatorId")
+        }
     }
 
     private suspend fun forget(context: Context, creator: String) {

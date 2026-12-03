@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Image
 import androidx.activity.compose.BackHandler
@@ -62,11 +61,14 @@ import su.afk.kemonos.preferences.domainResolver.LocalDomainResolver
 import su.afk.kemonos.preferences.domainResolver.mediaUrlSchemeByService
 import su.afk.kemonos.ui.presenter.baseScreen.CenterBackTopBar
 import su.afk.kemonos.ui.uiUtils.format.buildThumbnailUrl
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun PostsScreen(
     state: PostsState,
+    /** Под каким именем помнить место в списке (свой у каждого автора). */
+    memoryKey: String = "",
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -80,7 +82,7 @@ internal fun PostsScreen(
 ) {
     var pending by remember { mutableStateOf<PostDomain?>(null) }
     var pendingBatch by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val listState = rememberRememberedListState("paw-posts|$memoryKey", state.posts.size + 1, ready = state.posts.isNotEmpty())
 
     BackHandler(enabled = state.selecting) { onStopSelecting() }
 
@@ -269,8 +271,8 @@ private fun PostRow(
     onDownload: () -> Unit,
     selecting: Boolean = false,
     selected: Boolean = false,
-    /** (скачано, всего) по видам по умолчанию; null — ничего не скачано. */
-    downloaded: Pair<Int, Int>? = null,
+    /** Сколько скачано по видам по умолчанию; null — ничего не скачано и не списано. */
+    downloaded: PostMark? = null,
 ) {
     val preview = postPreviewText(post)
     val counts = post.fileKindCounts()
@@ -318,12 +320,23 @@ private fun PostRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        downloaded?.let { (have, total) ->
+        downloaded?.let { mark ->
+            /** Всё, что осталось, у источника удалено: скачивать нечего, но и скачанным не назовёшь. */
+            val nothingToGet = mark.total == 0
+            val main = when {
+                nothingToGet -> stringResource(R.string.paw_post_all_unavailable, mark.unavailable)
+                mark.complete -> stringResource(R.string.paw_post_downloaded)
+                else -> stringResource(R.string.paw_post_partly_downloaded, mark.have, mark.total)
+            }
+            val note = if (!nothingToGet && mark.unavailable > 0) {
+                stringResource(R.string.paw_post_unavailable_suffix, mark.unavailable)
+            } else {
+                ""
+            }
             Text(
-                text = if (have >= total) stringResource(R.string.paw_post_downloaded)
-                else stringResource(R.string.paw_post_partly_downloaded, have, total),
+                text = main + note,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (nothingToGet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }

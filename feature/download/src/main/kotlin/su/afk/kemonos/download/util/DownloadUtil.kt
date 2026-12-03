@@ -38,6 +38,10 @@ private const val SLOT_POLL_MS = 400L
 /** Сколько заданий держим у загрузчика сверх качающихся. */
 private const val MAX_OUTSTANDING = 25
 
+/** Servers whose pauses are kept apart ([DownloadUtil.awaitQueueSlot]). */
+private const val SERVER_SOURCE = su.afk.kemonos.download.inapp.InAppDownloader.SERVER_SOURCE_NAME
+private const val SERVER_DRIVE = su.afk.kemonos.download.inapp.InAppDownloader.SERVER_DRIVE_NAME
+
 /** Как часто жаловаться, если место так и не освободилось. */
 private const val STUCK_REPORT_MS = 30_000L
 private const val MAX_TITLE_DIR_LEN = 32
@@ -73,6 +77,8 @@ internal class DownloadUtil @Inject constructor(
     private val inApp: InAppDownloader,
     /** Ссылки вида `gdrive://`: их качает только [inApp]. */
     private val sources: java.util.Optional<su.afk.kemonos.download.api.IDownloadSourceResolver>,
+    /** Pauses the servers asked for, as the app's own downloads heard them. */
+    private val serverPauses: ServerPauses,
 ) : IDownloadUtil {
 
     /**
@@ -99,14 +105,29 @@ internal class DownloadUtil @Inject constructor(
     override suspend fun awaitQueueSlot() =
         awaitSlot(ignoreHeldBack = staging.orElse(null)?.transfersInProcess() == true)
 
-    private suspend fun awaitSlot(ignoreHeldBack: Boolean) = gate.withLock {
+    override suspend fun awaitQueueSlot(url: String) =
+        awaitSlot(ignoreHeldBack = staging.orElse(null)?.transfersInProcess() == true, server = serverOf(url))
+
+    override fun serverPauseLeftMs(url: String?): Long =
+        (pauseUntil(serverOf(url)) - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    /** The later of the two: what the app's own downloads heard, and what the system downloader's rows show. */
+    private fun pauseUntil(server: String): Long = maxOf(cooldownOf(server).untilMs, serverPauses.untilMs(server))
+
+    /** Which server a file comes from, for its pauses: links the resolver opens (Google Drive), or the source. */
+    private fun serverOf(url: String?): String =
+        if (url != null && sources.orElse(null)?.handles(url) == true) SERVER_DRIVE else SERVER_SOURCE
+
+    private fun cooldownOf(server: String): ServerCooldown = cooldowns.getOrPut(server) { ServerCooldown() }
+
+    private suspend fun awaitSlot(ignoreHeldBack: Boolean, server: String = SERVER_SOURCE) = gate.withLock {
         val settings = uiSetting.prefs.first()
         val cap = settings.downloadConcurrency.coerceIn(1, SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
 
         var waitedMs = 0L
 
         while (true) {
-            honourServerPause()
+            honourServerPause(server)
             if (hasRoom(cap, ignoreHeldBack)) {
                 awaitPreviousStart()
                 SourceRequestPacer.awaitTurn()
@@ -200,13 +221,14 @@ internal class DownloadUtil @Inject constructor(
     }
 
     /** Пауза, о которой просил сервер ([honourServerPause]). Трогается только под [gate]. */
-    private val cooldown = ServerCooldown()
-    private val seenSignals = HashSet<Long>()
+    /** Per server ([serverOf]): Pawchive asking for a pause says nothing about Google. */
+    private val cooldowns = java.util.concurrent.ConcurrentHashMap<String, ServerCooldown>()
+    private val seenSignals = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Long>>()
 
     /** Есть ли место прямо сейчас, без ожидания: для тех, кто отдаёт ждущие записи ([DownloadFeeder]). */
     override suspend fun hasRoomNow(): Boolean {
         val cap = uiSetting.prefs.first().downloadConcurrency.coerceIn(1, SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
-        return hasRoom(cap) && System.currentTimeMillis() >= cooldown.untilMs
+        return hasRoom(cap) && System.currentTimeMillis() >= pauseUntil(SERVER_SOURCE)
     }
 
     private suspend fun hasRoom(cap: Int, ignoreHeldBack: Boolean = false): Boolean {
@@ -258,19 +280,33 @@ internal class DownloadUtil @Inject constructor(
      * Сервер попросил сбавить ([slowDownSignals]) — выжидаем, сколько он
      * просил ([ServerCooldown]). Каждая просьба считается один раз.
      */
-    private suspend fun honourServerPause() {
+    private suspend fun honourServerPause(server: String = SERVER_SOURCE) {
         val now = System.currentTimeMillis()
-        val rows = loaderRows(DownloadManager.STATUS_FAILED or DownloadManager.STATUS_PAUSED)
-        val signals = slowDownSignals(rows, seenSignals, now)
-        seenSignals += signals.consumed
+        /**
+         * The system downloader's rows only: it does not pass the server's
+         * Retry-After on, so its "waiting to retry" rows are the signal. The
+         * app's own downloads report what the server said ([ServerPauses]).
+         */
+        val rows = if (server == SERVER_SOURCE) {
+            loaderRows(DownloadManager.STATUS_FAILED or DownloadManager.STATUS_PAUSED).filter { !inApp.isInApp(it.id) }
+        } else {
+            emptyList()
+        }
+        val seen = seenSignals.getOrPut(server) { java.util.Collections.synchronizedSet(HashSet()) }
+        val signals = slowDownSignals(rows, seen, now)
+        seen += signals.consumed
+        val cooldown = cooldownOf(server)
         if (signals.slowDown && cooldown.asked(now, answeredAtMs = signals.latestMs)) {
             android.util.Log.i(
                 "KemonosBulk",
-                "source asked to slow down: pausing ${(cooldown.untilMs - now) / 1000}s",
+                "$server asked to slow down: pausing ${(cooldown.untilMs - now) / 1000}s",
             )
         }
-        val wait = cooldown.untilMs - System.currentTimeMillis()
-        if (wait > 0) delay(wait)
+        val wait = pauseUntil(server) - System.currentTimeMillis()
+        if (wait > 0) {
+            if (wait > 1_000) android.util.Log.i("KemonosBulk", "$server asked for a pause: ${wait / 1000}s left")
+            delay(wait)
+        }
     }
 
     override suspend fun enqueueSystemDownload(

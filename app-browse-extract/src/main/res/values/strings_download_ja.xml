@@ -161,7 +161,7 @@
     <string name="downloads_reason_unhandled_http_code">想定外の HTTP 応答です</string>
     <string name="downloads_reason_unknown_error">不明なエラー</string>
     <string name="downloads_reason_error_code">エラー %1$d</string>
-    <string name="downloads_reason_not_found">見つかりません (404)。自動ではやり直しません。</string>
+    <string name="downloads_reason_not_found">サーバーにありません(削除済み・404)。やり直しても取れないため、次からは飛ばします。</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
     <string name="downloads_reason_not_a_file">ファイルの代わりにウェブページが返りました(Google ドライブなら、ダウンロードの上限に達しているかもしれません)。時間をおいてやり直してください。</string>
     <string name="downloads_reason_needs_account">Google アカウントでログインしないと開けないファイルです。</string>
@@ -193,4 +193,18 @@
     <string name="downloads_password_needed">パスワードが必要です。アーカイブは端末に残っています。</string>
     <string name="downloads_password_label">アーカイブのパスワード</string>
     <string name="downloads_password_retry">解凍する</string>
+    <string name="downloads_status_gone">取得不可</string>
+    <string name="paw_download_notif_unavailable">%1$d 件はサーバーから削除済みのため飛ばしました。</string>
+    <string name="paw_post_all_unavailable">サーバーから削除済み(%1$d 個)・取れるファイルなし</string>
+    <string name="paw_post_unavailable_suffix">・%1$d 個は削除済み</string>
+    <string name="paw_settings_unavailable">サーバーにないため飛ばしているファイル: %1$d 件</string>
+    <string name="paw_settings_unavailable_hint">サーバーが「ない」と答えた(404)ファイルと、削除された Google ドライブのリンクです。もう取りに行かず、投稿一覧の数にも入れません。サーバーに戻ったときは記録を消してください。</string>
+    <string name="paw_settings_unavailable_clear">飛ばす記録を消す</string>
+    <string name="paw_settings_unavailable_cleared">記録を消しました。次のダウンロードでもう一度試します。</string>
+    <string name="paw_download_notif_waiting_slot">ほかのダウンロードの空きを待っています(ここまで %1$d 個を順番待ちに入れました)</string>
+    <string name="paw_download_notif_server_pause">サーバーに「少し待ってほしい」と言われたため待っています(あと約 %1$d 秒・ここまで %2$d 個を順番待ちに入れました)</string>
+    <string name="paw_download_notif_recheck">後回しにした投稿を確かめています(%1$d / %2$d)</string>
+    <string name="paw_download_notif_posts_gone">%1$d 件の投稿は取得できませんでした(最後にもう一度確かめて判断)。残りのファイル %2$d 件は記録し、次回から問い合わせません。</string>
+    <string name="paw_download_notif_recovered">後回しにした投稿のうち %1$d 件は取得できました。</string>
+    <string name="paw_download_notif_post_gone">%1$d 件は、同じ投稿のファイルがサーバーから消えていたため取りに行きませんでした(次回もう一度確かめます)。</string>
 </resources>

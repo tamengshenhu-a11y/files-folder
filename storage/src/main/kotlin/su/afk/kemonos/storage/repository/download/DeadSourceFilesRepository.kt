@@ -30,5 +30,9 @@ internal class DeadSourceFilesRepository @Inject constructor(
 
     override suspend fun count(): Int = dao.count()
 
+    override suspend fun allUrls(): List<String> = dao.allUrls()
+
+    override fun observeCount(): kotlinx.coroutines.flow.Flow<Int> = dao.observeCount()
+
     override suspend fun clear() = dao.clear()
 }

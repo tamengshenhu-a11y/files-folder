@@ -105,9 +105,19 @@ class WallpaperStore @Inject constructor(
         d.copy(albums = d.albums.map { if (it.id == id) it.copy(images = it.images - image) else it })
     }
 
-    fun addFolder(path: String) = update { d ->
-        if (d.folders.any { it.path == path }) d else d.copy(folders = d.folders + WpFolder(path))
+    fun addFolder(path: String, recursive: Boolean = false) = update { d ->
+        val existing = d.folders.firstOrNull { it.path == path }
+        when {
+            existing == null -> d.copy(folders = d.folders + WpFolder(path, recursive))
+            /** Adding it again with its subfolders widens it; never the other way. */
+            recursive && !existing.recursive -> d.copy(folders = d.folders.map { if (it.path == path) it.copy(recursive = true) else it })
+            else -> d
+        }
     }
+
+    /** An album with this name, made if there is none: one per creator from the creator picker. */
+    fun albumNamed(name: String): String =
+        data.value.albums.firstOrNull { it.name == name }?.id ?: createAlbum(name)
 
     fun removeFolder(path: String) = update { d ->
         d.copy(
@@ -131,21 +141,58 @@ class WallpaperStore @Inject constructor(
     companion object {
         private const val WRITE_DELAY_MS = 300L
 
-        /** Pictures the wallpaper can show: decodable stills. Videos and GIF animation are left out. */
-        fun isPicture(name: String): Boolean = FormatFamily.of(extensionOf(name)) == FormatFamily.IMAGE
+        /** What the wallpaper can show: pictures, GIFs and videos. */
+        fun isPicture(name: String): Boolean = kindOf(name) != null
 
-        /** The pictures directly in [path], in name order. Reads the disk. */
+        /**
+         * How a file is shown, by its extension (for a content:// address, by
+         * the type the picker gave, as "name.ext" is not known). null: not a
+         * wallpaper file.
+         */
+        fun kindOf(nameOrRef: String, mimeType: String? = null): WpMediaKind? {
+            if (mimeType != null) return when {
+                mimeType == "image/gif" -> WpMediaKind.ANIMATED
+                mimeType.startsWith("video/") -> WpMediaKind.VIDEO
+                mimeType.startsWith("image/") -> WpMediaKind.STILL
+                else -> null
+            }
+            return when (FormatFamily.of(extensionOf(nameOrRef.substringAfterLast('/')))) {
+                FormatFamily.IMAGE -> WpMediaKind.STILL
+                FormatFamily.GIF -> WpMediaKind.ANIMATED
+                FormatFamily.VIDEO -> WpMediaKind.VIDEO
+                else -> null
+            }
+        }
+
+        /** The files directly in [path], in name order. Reads the disk. */
         fun picturesIn(path: String): List<ImageRef> =
             File(path).listFiles().orEmpty()
                 .filter { it.isFile && !it.name.startsWith(".") && isPicture(it.name) }
                 .sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
                 .map { it.absolutePath }
 
+        /**
+         * Every file under [path], subfolders included, as one list: a
+         * "virtual folder" with the folders taken away. In order of their path
+         * below [path], so a creator's posts stay in order and together.
+         */
+        fun picturesUnder(path: String): List<ImageRef> {
+            val base = File(path).absoluteFile
+            return base.walkTopDown()
+                .onEnter { it == base || !it.name.startsWith(".") }
+                .filter { it.isFile && !it.name.startsWith(".") && isPicture(it.name) }
+                .map { it.absolutePath }
+                .sortedWith { a, b -> NaturalOrder.compare(a.removePrefix(base.path), b.removePrefix(base.path)) }
+                .toList()
+        }
+
         /** The pictures of [source] as they are now. Reads the disk for folders. */
         fun picturesOf(data: WpData, source: WpSource?): List<ImageRef> = when (source) {
             is WpSource.Album -> data.albums.firstOrNull { it.id == source.id }?.images.orEmpty()
                 .filter { ref -> ref.startsWith("content://") || File(ref).isFile }
-            is WpSource.Folder -> picturesIn(source.path)
+            is WpSource.Folder ->
+                if (data.folders.firstOrNull { it.path == source.path }?.recursive == true) picturesUnder(source.path)
+                else picturesIn(source.path)
             null -> emptyList()
         }
 

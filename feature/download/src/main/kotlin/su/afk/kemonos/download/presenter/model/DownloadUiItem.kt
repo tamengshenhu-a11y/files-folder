@@ -1,6 +1,7 @@
 package su.afk.kemonos.download.presenter.model
 
 import android.app.DownloadManager
+import su.afk.kemonos.download.api.DownloadFailures
 import su.afk.kemonos.download.api.IDownloadRelocation
 import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
 import su.afk.kemonos.storage.api.repository.download.TrackedDownload
@@ -25,10 +26,18 @@ internal data class DownloadUiItem(
                 status == DownloadManager.STATUS_PENDING ||
                 status == DownloadManager.STATUS_PAUSED
 
+    /**
+     * Файла у источника нет (404, 410): повтор ответит так же, поэтому ни
+     * кнопки, ни места во «Всё заново» у такой строки нет.
+     */
+    val isGone: Boolean
+        get() = status == DownloadManager.STATUS_FAILED && DownloadFailures.isGone(reasonCode)
+
     val isRestartable: Boolean
         get() = status != DownloadManager.STATUS_SUCCESSFUL &&
                 status != DownloadManager.STATUS_RUNNING &&
-                status != DownloadManager.STATUS_PENDING
+                status != DownloadManager.STATUS_PENDING &&
+                !isGone
 
     /**
      * Готовый файл, перенесённый приложением после загрузчика, показывается

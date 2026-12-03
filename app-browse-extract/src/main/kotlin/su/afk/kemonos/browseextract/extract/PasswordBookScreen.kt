@@ -44,6 +44,7 @@ import su.afk.kemonos.browseextract.files.NaturalOrder
 import su.afk.kemonos.browseextract.ui.EmptyNote
 import su.afk.kemonos.browseextract.ui.Numeric
 import su.afk.kemonos.browseextract.ui.formatDate
+import su.afk.kemonos.ui.scroll.rememberRememberedListState
 
 /** Passwords written down per creator: check, add by hand, or remove. */
 @Composable
@@ -77,7 +78,7 @@ fun PasswordBookScreen(vm: ExtractViewModel, onClose: () -> Unit) {
                 body = "パスワード付きのアーカイブを解凍すると、使ったパスワードがその作者の分として記録されます。右上の＋から先に登録しておくこともできます。",
             )
         } else {
-            LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            LazyColumn(state = rememberRememberedListState("passwords", book.values.sumOf { it.size + 1 }), contentPadding = PaddingValues(bottom = 16.dp)) {
                 book.keys.sortedWith(NaturalOrder).forEach { creator ->
                     item(key = "c:$creator") {
                         Row(
@@ -161,11 +162,15 @@ private fun AddPasswordDialog(
         text = {
             Column {
                 androidx.compose.foundation.layout.Box {
+                    /** A paste keeps its line breaks even in a one-line field: only its first line is the name. */
+                    val known = creators.isEmpty() || creator.isBlank() ||
+                        creators.any { PasswordBook.matchKey(it) == PasswordBook.matchKey(creator) }
                     OutlinedTextField(
                         value = creator,
-                        onValueChange = { creator = it },
+                        onValueChange = { creator = if (it.contains('\n') || it.contains('\r')) PasswordBook.cleanCreator(it) else it },
                         label = { Text("作者フォルダ名") },
                         singleLine = true,
+                        supportingText = if (known) null else ({ Text("この名前の作者フォルダはありません。「選ぶ」から選ぶと確実です") }),
                         trailingIcon = {
                             if (creators.isNotEmpty()) TextButton(onClick = { menu = true }) { Text("選ぶ") }
                         },
@@ -182,7 +187,7 @@ private fun AddPasswordDialog(
                 }
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { password = if (it.contains('\n') || it.contains('\r')) PasswordBook.cleanPassword(it) else it },
                     label = { Text("パスワード") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -191,7 +196,10 @@ private fun AddPasswordDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onAdd(creator.trim(), password) }, enabled = creator.isNotBlank() && password.isNotBlank()) {
+            Button(
+                onClick = { onAdd(PasswordBook.cleanCreator(creator), PasswordBook.cleanPassword(password)) },
+                enabled = PasswordBook.cleanCreator(creator).isNotEmpty() && PasswordBook.cleanPassword(password).isNotEmpty(),
+            ) {
                 Text("追加")
             }
         },

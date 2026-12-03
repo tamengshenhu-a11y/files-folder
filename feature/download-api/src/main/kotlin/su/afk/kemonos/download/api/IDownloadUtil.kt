@@ -91,6 +91,16 @@ interface IDownloadUtil {
     suspend fun awaitQueueSlot() = awaitDownloadSlot()
 
     /**
+     * The same for one file: a pause one server asked for ("429", "503")
+     * holds only files from that server. Google Drive files do not wait for
+     * Pawchive, nor Pawchive files for Google.
+     */
+    suspend fun awaitQueueSlot(url: String) = awaitQueueSlot()
+
+    /** How long the server of [url] asked to be left alone still, in ms; 0 when it did not. */
+    fun serverPauseLeftMs(url: String?): Long = 0L
+
+    /**
      * Файл очереди, которая идёт в воркере с уведомлением, — после
      * [awaitDownloadSlot].
      *

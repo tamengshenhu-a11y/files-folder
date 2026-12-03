@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -74,6 +73,7 @@ import su.afk.kemonos.pawchive.drive.PawDriveAccountsScreen
 import su.afk.kemonos.pawchive.drive.PendingReason
 import javax.inject.Inject
 import javax.inject.Singleton
+import su.afk.kemonos.ui.scroll.rememberRememberedScrollState
 
 /**
  * Google accounts for Drive links: the question about links waiting for an
@@ -155,7 +155,7 @@ private fun DriveAccountsScreen(startWithPrompt: Boolean, onBack: () -> Unit) {
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberRememberedScrollState("drive-accounts")).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             ui.message?.let { MessageCard(it, onClose = vm::clearMessage) }

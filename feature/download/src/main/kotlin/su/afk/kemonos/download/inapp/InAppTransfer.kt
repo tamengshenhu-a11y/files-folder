@@ -63,6 +63,8 @@ internal class InAppTransfer(
     private val resolve: suspend (url: String, retry: Boolean) -> ResolvedSource = { url, _ ->
         ResolvedSource.Http(url, rejectHtml = false)
     },
+    /** The server of [url] answered "busy" and asked to wait this long (null: it did not say). */
+    private val onBusy: (url: String, retryAfterMs: Long?) -> Unit = { _, _ -> },
 ) {
 
     /**
@@ -121,9 +123,17 @@ internal class InAppTransfer(
                     if (brokenTries > MAX_BROKEN) return TransferOutcome.Failed(DownloadManager.ERROR_CANNOT_RESUME)
                 }
                 is Step.Busy -> {
+                    onBusy(url, step.retryAfterMs)
                     serverRetries++
                     if (serverRetries > MAX_SERVER_RETRIES) return TransferOutcome.Failed(step.code)
-                    val wait = (step.retryAfterMs ?: (BUSY_BASE_MS shl (serverRetries - 1)))
+                    /**
+                     * The server's Retry-After is the least we wait, and each new
+                     * "busy" waits longer: Pawchive answered "10 s" five times in a
+                     * row on the S25 (2026-12-01) and the file failed, a retry every
+                     * 10 s keeping its limit going; a minute later it came at once.
+                     */
+                    val escalating = BUSY_MIN_MS shl (serverRetries - 1)
+                    val wait = maxOf(step.retryAfterMs ?: (BUSY_BASE_MS shl (serverRetries - 1)), escalating)
                         .coerceIn(BUSY_MIN_MS, BUSY_MAX_MS)
                     /** Как у системного: «ждёт повтора» — очередь загрузок по нему сбавляет ход. */
                     report(TransferState(DownloadManager.STATUS_PAUSED, DownloadManager.PAUSED_WAITING_TO_RETRY, partLength(part), total))
@@ -175,7 +185,15 @@ internal class InAppTransfer(
             .apply { if (have > 0) header("Range", "bytes=$have-") }
             .build()
         val call = client.newCall(request)
-        val cancelOnStop = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        /**
+         * Stopped: the socket is closed at once. A plain completion handler
+         * only runs once the job has finished — and the job cannot finish
+         * while its thread sits in a blocking read — so a stalled connection
+         * held "stop all" for the whole read timeout (60 s), one download
+         * after another.
+         */
+        @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+        val cancelOnStop = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { call.cancel() }
         try {
             call.execute().use { response ->
                 val code = response.code

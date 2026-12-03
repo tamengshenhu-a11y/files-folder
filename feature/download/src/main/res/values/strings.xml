@@ -27,7 +27,7 @@
     <string name="downloads_reason_unhandled_http_code">Unhandled HTTP code</string>
     <string name="downloads_reason_unknown_error">Unknown error</string>
     <string name="downloads_reason_error_code">Error %1$d</string>
-    <string name="downloads_reason_not_found">Not found (404). This file will not be retried on its own.</string>
+    <string name="downloads_reason_not_found">Gone from the server (404). Restarting cannot get it, so later downloads skip it.</string>
     <string name="downloads_reason_http">HTTP %1$d</string>
     <string name="downloads_reason_not_a_file">The server sent a web page instead of the file (for Google Drive: the download limit may be used up). Try again later.</string>
     <string name="downloads_reason_needs_account">Only a signed-in Google account can open this file.</string>
@@ -59,4 +59,5 @@
     <string name="downloads_password_needed">Password needed. The archive stayed on the device.</string>
     <string name="downloads_password_label">Archive password</string>
     <string name="downloads_password_retry">Extract</string>
+    <string name="downloads_status_gone">Unavailable</string>
 </resources>

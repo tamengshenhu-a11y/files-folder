@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Wallpaper
 import su.afk.kemonos.browseextract.wallpaper.WallpaperScreen
@@ -55,6 +56,7 @@ import su.afk.kemonos.pawchive.storage.PawStorage
 enum class Menu(val label: String, val icon: ImageVector) {
     BROWSE("閲覧", Icons.Default.FolderOpen),
     EXTRACT("解凍", Icons.Default.Unarchive),
+    EDIT("編集", Icons.Default.Layers),
     DOWNLOAD("ダウンロード", Icons.Default.Download),
     WALLPAPER("壁紙", Icons.Default.Wallpaper),
 }
@@ -63,7 +65,10 @@ enum class Menu(val label: String, val icon: ImageVector) {
 fun AppShell(pawShell: PawShell) {
     val context = LocalContext.current
     AppTheme {
-        CompositionLocalProvider(LocalFileImageLoader provides FileImages.get(context)) {
+        CompositionLocalProvider(
+            LocalFileImageLoader provides FileImages.get(context),
+            su.afk.kemonos.ui.scroll.LocalScrollMemory provides su.afk.kemonos.ui.scroll.AppScrollMemory.get(context),
+        ) {
             pawShell.Providers {
                 var menu by rememberSaveable { mutableStateOf(Menu.BROWSE) }
                 val browseVm: BrowseViewModel = hiltViewModel()
@@ -71,6 +76,8 @@ fun AppShell(pawShell: PawShell) {
                 val unpackVm: UnpackViewModel = hiltViewModel()
                 val downloadVm: DownloadControlViewModel = hiltViewModel()
                 val wallpaperVm: WallpaperViewModel = hiltViewModel()
+                val editVm: su.afk.kemonos.browseextract.layers.EditViewModel = hiltViewModel()
+                val edit by editVm.state.collectAsStateWithLifecycle()
                 val browse by browseVm.state.collectAsStateWithLifecycle()
                 val extract by extractVm.state.collectAsStateWithLifecycle()
                 val dialog by unpackVm.dialog.collectAsStateWithLifecycle()
@@ -86,6 +93,7 @@ fun AppShell(pawShell: PawShell) {
                         Menu.EXTRACT -> extractVm.onResume()
                         Menu.BROWSE -> browseVm.onResume()
                         Menu.DOWNLOAD -> downloadVm.onResume()
+                        Menu.EDIT -> editVm.onResume()
                         Menu.WALLPAPER -> Unit
                     }
                     onPauseOrDispose { }
@@ -108,7 +116,8 @@ fun AppShell(pawShell: PawShell) {
                 Scaffold(
                     contentWindowInsets = WindowInsets(0),
                     bottomBar = {
-                        NavigationBar {
+                        /** A file open in Edit gets the whole screen: picture and layers need the room. */
+                        if (menu != Menu.EDIT || edit.editor == null) NavigationBar {
                             Menu.entries.forEach { item ->
                                 NavigationBarItem(
                                     selected = menu == item,
@@ -132,6 +141,10 @@ fun AppShell(pawShell: PawShell) {
                                     onUnpack = unpackVm::open,
                                     onGrantAccess = grant,
                                     onAddWallpaperFolder = { path -> wallpaperVm.controller.store.addFolder(path) },
+                                    onEditLayers = { file ->
+                                        editVm.open(file)
+                                        menu = Menu.EDIT
+                                    },
                                 )
                                 Menu.EXTRACT -> ExtractScreen(
                                     state = extract,
@@ -139,6 +152,7 @@ fun AppShell(pawShell: PawShell) {
                                     onUnpack = unpackVm::open,
                                     onGrantAccess = grant,
                                 )
+                                Menu.EDIT -> su.afk.kemonos.browseextract.layers.EditScreen(edit, editVm, onGrantAccess = grant)
                                 Menu.DOWNLOAD -> DownloadPane(pawShell, downloadVm, onGrantAccess = grant)
                                 Menu.WALLPAPER -> WallpaperScreen(wallpaperVm)
                             }

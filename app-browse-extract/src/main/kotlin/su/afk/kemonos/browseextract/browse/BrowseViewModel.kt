@@ -44,7 +44,8 @@ data class ViewerState(val paths: List<String>, val start: Int)
  * Files lying directly in a folder, shown as a strip under its row.
  * @param more how many of its files did not fit in the strip.
  */
-data class FolderPreview(val files: List<Entry>, val more: Int)
+/** [reversed]: [files] are the folder's last ones, last first (the order they were made in, not the switch now). */
+data class FolderPreview(val files: List<Entry>, val more: Int, val reversed: Boolean = false)
 
 data class BrowseState(
     val hasAccess: Boolean = true,
@@ -79,6 +80,12 @@ data class BrowseState(
     /** Free bytes on the storage the save folder is on; -1 until read. */
     val freeBytes: Long = -1,
     val totalBytes: Long = -1,
+    /** The strip under each folder shows its files last first. */
+    val previewReversed: Boolean = false,
+    /** Bytes in the save folder (at the top of storage: in the download folders); -1 until counted. */
+    val folderBytes: Long = -1,
+    /** Every folder's strip is in: the rows have their final height, and a kept position can be put back. */
+    val previewsReady: Boolean = false,
 )
 
 /**
@@ -97,12 +104,16 @@ class BrowseViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val prefs = context.getSharedPreferences("browse", Context.MODE_PRIVATE)
+
+    /** Scroll positions of every folder's list and strip, kept across launches. */
+    val scrollMemory = su.afk.kemonos.ui.scroll.AppScrollMemory.get(context)
     private val _state = MutableStateFlow(
         BrowseState(
             order = SortOrder(
                 key = prefs.getString(KEY_SORT, null)?.let { runCatching { SortKey.valueOf(it) }.getOrNull() } ?: SortKey.NAME,
                 ascending = prefs.getBoolean(KEY_ASC, true),
             ),
+            previewReversed = prefs.getBoolean(KEY_PREVIEW_REVERSED, false),
         )
     )
     val state: StateFlow<BrowseState> = _state.asStateFlow()
@@ -222,9 +233,7 @@ class BrowseViewModel @Inject constructor(
         val fresh = withContext(Dispatchers.IO) {
             folders.associate { folder ->
                 val files = Listing.arrange(list(File(folder.path)).filter { !it.isDirectory }, order, formats)
-                folder.path to files.takeIf { it.isNotEmpty() }?.let {
-                    FolderPreview(it.take(PREVIEW_LIMIT), (it.size - PREVIEW_LIMIT).coerceAtLeast(0))
-                }
+                folder.path to files.takeIf { it.isNotEmpty() }?.let { previewOf(it) }
             }
         }
         _state.update { s ->
@@ -345,6 +354,13 @@ class BrowseViewModel @Inject constructor(
             val space = storageSpace(current.root)
             _state.update { it.copy(freeBytes = space.first, totalBytes = space.second) }
             val now = android.os.SystemClock.elapsedRealtime()
+            /** Counting every file takes a few seconds on a phone with thousands: not more than once a minute. */
+            if (force || usageAt == 0L || now - usageAt > LOOK_AROUND_MS || usageRoot != current.root.absolutePath) {
+                val bytes = folderUsage(current)
+                usageAt = now
+                usageRoot = current.root.absolutePath
+                _state.update { it.copy(folderBytes = bytes) }
+            }
             if (force || leftoversAt == 0L || now - leftoversAt > LOOK_AROUND_MS) {
                 val left = root.leftInDownloads()
                 leftoversAt = now
@@ -462,6 +478,24 @@ class BrowseViewModel @Inject constructor(
         }
     }
 
+    /**
+     * The strip under a folder: its first [PREVIEW_LIMIT] files in the list's
+     * order, or — reversed — its last ones, last first. Only the strip; the
+     * list itself keeps its order.
+     */
+    private fun previewOf(files: List<Entry>): FolderPreview {
+        val reversed = _state.value.previewReversed
+        val shown = if (reversed) files.asReversed() else files
+        return FolderPreview(shown.take(PREVIEW_LIMIT), (files.size - PREVIEW_LIMIT).coerceAtLeast(0), reversed)
+    }
+
+    fun setPreviewReversed(reversed: Boolean) {
+        if (_state.value.previewReversed == reversed) return
+        prefs.edit().putBoolean(KEY_PREVIEW_REVERSED, reversed).apply()
+        _state.update { it.copy(previewReversed = reversed) }
+        loadPreviews(raw)
+    }
+
     private fun saveOrder(order: SortOrder) {
         prefs.edit().putString(KEY_SORT, order.key.name).putBoolean(KEY_ASC, order.ascending).apply()
         _state.update { it.copy(order = order) }
@@ -477,7 +511,7 @@ class BrowseViewModel @Inject constructor(
 
     /** Leaving for another folder: clear what belonged to this one right away. */
     private fun BrowseState.moveTo(path: List<String>) =
-        withPath(path).copy(entries = emptyList(), previews = emptyMap(), badges = emptyMap(), loading = true)
+        withPath(path).copy(entries = emptyList(), previews = emptyMap(), badges = emptyMap(), loading = true, previewsReady = false)
 
     /**
      * Up to [PREVIEW_LIMIT] files lying directly in each folder, in the list's
@@ -494,7 +528,7 @@ class BrowseViewModel @Inject constructor(
                 if (!isActive) return@launch
                 val files = Listing.arrange(list(File(folder.path)).filter { !it.isDirectory }, order, formats)
                 if (files.isNotEmpty()) {
-                    previews[folder.path] = FolderPreview(files.take(PREVIEW_LIMIT), (files.size - PREVIEW_LIMIT).coerceAtLeast(0))
+                    previews[folder.path] = previewOf(files)
                 }
                 val now = System.currentTimeMillis()
                 if (now - last > 150) {
@@ -504,7 +538,7 @@ class BrowseViewModel @Inject constructor(
                 }
             }
             val done = HashMap(previews)
-            _state.update { it.copy(previews = done) }
+            _state.update { it.copy(previews = done, previewsReady = true) }
 
             val badges = HashMap<String, TileBadge>()
             done.values.flatMap { it.files }.filter { it.family == FormatFamily.ARCHIVE }.forEach { entry ->
@@ -608,6 +642,7 @@ class BrowseViewModel @Inject constructor(
     private companion object {
         const val KEY_SORT = "sort"
         const val KEY_ASC = "asc"
+        const val KEY_PREVIEW_REVERSED = "preview_reversed"
         /** Before view modes were per folder; read once to carry the choice over. */
         const val KEY_GRID = "grid"
         const val KEY_VIEW_MODES = "view_modes"
@@ -615,6 +650,19 @@ class BrowseViewModel @Inject constructor(
         /** How long a look at Download and the earlier places is reused while moving between folders. */
         const val LOOK_AROUND_MS = 60_000L
     }
+
+    @Volatile private var usageAt = 0L
+    @Volatile private var usageRoot: String? = null
+
+    /** What the save folder holds, in bytes: at the top of storage, the download folders shown there. */
+    private fun folderUsage(current: RootLayout): Long = runCatching {
+        val starts = if (current.atStorageRoot) {
+            current.root.listFiles().orEmpty().filter { root.isShownAtTop(current, it) }
+        } else {
+            listOf(current.root)
+        }
+        starts.sumOf { start -> start.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+    }.getOrDefault(-1L)
 
     /** (free, total) bytes of the volume holding [dir], or (-1, -1) when unreadable. */
     private fun storageSpace(dir: File): Pair<Long, Long> = runCatching {

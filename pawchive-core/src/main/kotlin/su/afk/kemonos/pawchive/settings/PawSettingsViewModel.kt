@@ -41,6 +41,8 @@ data class PawSettingsState(
     val placeAtStorageRoot: Boolean = false,
     /** Файлов в PawFileLedger. */
     val remembered: Int = 0,
+    /** Файлов и ссылок, которых у источника нет ([su.afk.kemonos.pawchive.download.PawUnavailableFiles]). */
+    val unavailable: Int = 0,
 )
 
 @HiltViewModel
@@ -52,6 +54,7 @@ class PawSettingsViewModel @Inject constructor(
     private val posts: PawPostsRepository,
     private val navigationManager: NavigationManager,
     private val ledger: su.afk.kemonos.pawchive.download.PawFileLedger,
+    private val unavailable: su.afk.kemonos.pawchive.download.PawUnavailableFiles,
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
     private val driveScreen: java.util.Optional<su.afk.kemonos.pawchive.drive.PawDriveAccountsScreen>,
 ) : ViewModel() {
@@ -98,6 +101,9 @@ class PawSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { ledger.size() }
             ledger.count.collect { count -> _state.update { it.copy(remembered = count.coerceAtLeast(0)) } }
+        }
+        viewModelScope.launch {
+            unavailable.observeCount().collect { count -> _state.update { it.copy(unavailable = count) } }
         }
         refreshStorage()
     }
@@ -146,6 +152,13 @@ class PawSettingsViewModel @Inject constructor(
     fun setDeleteArchive(value: Boolean) = store.setDeleteArchiveAfterExtract(value)
 
     fun setPlaceAtStorageRoot(value: Boolean) = store.setPlaceAtStorageRoot(value)
+
+    fun clearUnavailable() {
+        viewModelScope.launch {
+            unavailable.clear()
+            _state.update { it.copy(message = "unavailable-cleared") }
+        }
+    }
 
     fun clearLedger() {
         viewModelScope.launch {

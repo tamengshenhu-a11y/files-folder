@@ -49,6 +49,17 @@ class PawDownloadFinisher @Inject constructor(
     /** Загрузки, которые уже перенесены и распакованы: [settle] и [sweepFinished] не делают это дважды. */
     private val handled: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /**
+     * Готовые загрузки, чьих файлов во временной папке уже нет: их перенесли
+     * раньше. Обход их больше не смотрит. Без этого каждый запуск очереди —
+     * даже одного поста — проверял на диске каждую строку списка: на S26
+     * 5 600 строк, по запросу к общему хранилищу на каждую.
+     *
+     * Номер → время строки: перезапущенная из списка строка меняет время и
+     * снова смотрится.
+     */
+    private val settledEarlier = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
     /** Загрузки, чей архив ждёт пароля, кто бы из двоих его ни распаковывал. */
     private val passwordWaiting: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -173,22 +184,39 @@ class PawDownloadFinisher @Inject constructor(
         archivesToo: Boolean = true,
     ): Int {
         /** Уже доведённые в этом процессе ни отмечать, ни переносить не нужно: их тысячи. */
-        val items = tracked.observeAll().first().filter { it.downloadId >= 0 && it.downloadId !in handled }
+        val items = tracked.observeAll().first()
+            .filter { it.downloadId >= 0 && it.downloadId !in handled }
         if (items.isEmpty()) return 0
+        /** Что лежит во временной папке — одним обходом, а не по запросу на строку. */
+        val stagingRoot = staging.orElse(null)?.root()?.absoluteFile
+        val stagingPrefix = stagingRoot?.path?.trimEnd(File.separatorChar)?.plus(File.separator)
+        val staged: Set<String> = stagingRoot?.takeIf { it.isDirectory }
+            ?.walkTopDown()?.filter { it.isFile }?.mapTo(HashSet()) { it.absolutePath }
+            .orEmpty()
         var moved = 0
         items.chunked(QUERY_CHUNK).forEach { chunk ->
             val urlById = chunk.associate { it.downloadId to it.url }
             val rows = runCatching { downloads.rows(chunk.map { it.downloadId }) }.getOrNull() ?: return@forEach
             val done = rows.values
-                .filter { it.status == DownloadManager.STATUS_SUCCESSFUL }
+                .filter { it.status == DownloadManager.STATUS_SUCCESSFUL && settledEarlier[it.id] != it.lastModifiedMs }
                 .map { row ->
                     ledger.record(urlById[row.id])
-                    row.id to localFileOf(row.localUri)
+                    Triple(row.id, localFileOf(row.localUri), row.lastModifiedMs)
                 }
             if (!placeFiles) return@forEach
-            done.forEach { (id, local) ->
+            done.forEach { (id, local, modified) ->
                 if (id in skip) return@forEach
-                if (local == null || !local.isFile || !isWaitingToMove(local)) return@forEach
+                val path = local?.absolutePath
+                val waiting = when {
+                    path == null -> false
+                    stagingPrefix != null && path.startsWith(stagingPrefix) -> path in staged
+                    else -> local.isFile && isWaitingToMove(local)
+                }
+                if (!waiting) {
+                    settledEarlier[id] = modified
+                    return@forEach
+                }
+                if (local == null) return@forEach
                 if (!archivesToo && isArchive(local)) return@forEach
                 if (id in handled) return@forEach
                 if (place(id, local, NO_TEXTS)) moved++

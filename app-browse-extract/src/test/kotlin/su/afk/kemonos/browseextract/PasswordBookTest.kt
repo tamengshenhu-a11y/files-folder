@@ -62,6 +62,84 @@ class PasswordBookTest {
     }
 
     @Test
+    fun `a creator name pasted with line breaks is repaired and merged when the book is read`() {
+        /** The shape found on the S26 on 2026-11-30, with made-up names and passwords. */
+        val store = MemoryStore().apply {
+            text = """
+                {"creators": {
+                  "sample\n\n11": [{"password": "longsecretword", "lastUsedMs": 10, "uses": 0}, {"password": "pass2026", "lastUsedMs": 11, "uses": 0}],
+                  "sample": [{"password": "pass2026", "lastUsedMs": 30, "uses": 2}, {"password": "longsecretword", "lastUsedMs": 20}]
+                }}
+            """.trimIndent()
+        }
+
+        val book = PasswordBook(store)
+
+        assertEquals(setOf("sample"), book.book.value.keys)
+        assertEquals(listOf("pass2026", "longsecretword"), book.passwordsFor("sample"))
+        assertEquals(2, book.book.value.getValue("sample").first { it.password == "pass2026" }.uses)
+        assertEquals(30, book.book.value.getValue("sample").first { it.password == "pass2026" }.lastUsedMs)
+        /** Written back repaired: the next start reads the same. */
+        assertEquals(book.book.value, PasswordBook(store).book.value)
+    }
+
+    @Test
+    fun `passwords filed only under the broken name reach the creator`() {
+        val store = MemoryStore().apply {
+            text = """{"creators": {"sample\n\n11": [{"password": "longsecretword", "lastUsedMs": 10, "uses": 0}]}}"""
+        }
+
+        assertEquals(listOf("longsecretword"), PasswordBook(store).passwordsFor("sample"))
+    }
+
+    @Test
+    fun `a pasted name and password keep their first line only`() {
+        val book = PasswordBook(MemoryStore())
+        book.add("sample\n\n11", "pass2026\n")
+        book.add("  sample  ", " other pass ")
+
+        assertEquals(setOf("sample"), book.book.value.keys)
+        assertEquals(listOf("pass2026", "other pass"), book.passwordsFor("sample"))
+    }
+
+    @Test
+    fun `a creator is found however its name is written`() {
+        val book = PasswordBook(MemoryStore())
+        book.add("Ｓａｍｐｌｅ Works", "pw1")
+
+        assertEquals(listOf("pw1"), book.passwordsFor("sampleworks"))
+        assertEquals(listOf("pw1"), book.passwordsFor("SAMPLE WORKS"))
+        book.remember("sample works", "pw2")
+        assertEquals("one entry, under the name the book already had", 1, book.book.value.size)
+        assertEquals(listOf("pw2", "pw1"), book.passwordsFor("Ｓａｍｐｌｅ Works"))
+    }
+
+    @Test
+    fun `the rest of the book is tried last, the most used first`() {
+        val book = PasswordBook(MemoryStore())
+        book.remember("a", "often"); book.remember("a", "often"); book.remember("a", "often")
+        book.remember("b", "once")
+        book.add("c", "never")
+
+        val order = PasswordBook.candidates(
+            typed = listOf("typed"),
+            own = book.passwordsFor("unknown"),
+            fromTexts = listOf("fromPost", "once"),
+            others = book.allPasswords(),
+        )
+
+        assertEquals(listOf("typed", "fromPost", "once", "often", "never"), order)
+    }
+
+    @Test
+    fun `other creators' passwords are capped`() {
+        val others = (1..100).map { "p$it" }
+        val order = PasswordBook.candidates(emptyList(), listOf("own"), emptyList(), others)
+        assertEquals(1 + PasswordBook.MAX_OTHERS, order.size)
+        assertEquals("own", order.first())
+    }
+
+    @Test
     fun `broken storage starts empty instead of crashing`() {
         val store = MemoryStore().apply { text = "{not json" }
         assertEquals(emptyMap<String, Any>(), PasswordBook(store).book.value)

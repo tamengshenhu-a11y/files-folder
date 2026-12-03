@@ -38,6 +38,8 @@ dependencies {
 
     implementation(libs.bundles.datastore)
 
+    testImplementation(libs.junit)
+
     implementation(libs.bundles.coil)
     implementation(libs.bundles.translate)
     implementation(libs.bundles.jsoup)
