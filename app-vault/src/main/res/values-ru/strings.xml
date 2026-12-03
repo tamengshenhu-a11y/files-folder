@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- core:ui has a Russian app_name ("Kemonos") that would otherwise win in a Russian locale. -->
-    <string name="app_name">Pawchive Vault</string>
+    <string name="app_name">Pfile vault</string>
 </resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Pawchive Vault</string>
-    <string name="wallpaper_label">Pawchive Vault 壁紙</string>
+    <string name="app_name">Pfile vault</string>
+    <string name="wallpaper_label">Pfile vault 壁紙</string>
     <string name="wallpaper_description">アルバムやフォルダの画像を、時間・ロック解除・タップで切り替える壁紙です。保管庫の画像は表示するときだけ復号します。</string>
     <string name="vault_settings_place">保存先: Google ドライブ（暗号化）。ダウンロードしたファイルは端末の共有ストレージには保存せず、アプリ専用の非公開フォルダで受け取ったあと、必ず暗号化してから Google ドライブの「Pawchive Vault」フォルダへアップロードし、端末からは消します。ファイル名・フォルダ名・中身はすべて暗号化され、Google ドライブ上では読めません。保存フォルダの名前は保管庫では使いません。作者・投稿のフォルダ構成と「サービス名を付ける」の設定はそのまま保管庫のフォルダに使います。</string>
 </resources>

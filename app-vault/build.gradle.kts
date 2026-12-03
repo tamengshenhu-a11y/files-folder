@@ -54,8 +54,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
 
-        versionName = "0.1.1"
-        versionCode = 2
+        versionName = "0.1.2"
+        versionCode = 3
     }
 
     signingConfigs {
@@ -114,7 +114,7 @@ androidComponents {
         variant.outputs.forEach { output ->
             output.outputFileName.set(
                 output.versionName.orElse("0").map { versionName ->
-                    "PawchiveVault-$versionName-${variant.buildType}.apk"
+                    "PfileVault-$versionName-${variant.buildType}.apk"
                 }
             )
         }

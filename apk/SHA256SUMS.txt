@@ -1,2 +1,2 @@
-59b4a9335a915c4c726d6b0f066684a7148ee7874170b413c53932b10988a7c2  apk/PawchiveVault-0.1.1-debug.apk
-7fa8cbdc36e311aaefcfec4ee127cb558dae5d35f062c8b00e0b65fe09a14d3d  apk/PawchiveVault-0.1.1-release.apk
+7a69b6b3e316fca6552718b653970231cf351f9bf386eb6b8ad85d5e47a75f2d  PfileVault-0.1.2-debug.apk
+8aa26c2c96c88c24e5e685321a0ec16cb1a5c153a6cf06ae0208cc6e3523645f  PfileVault-0.1.2-release.apk

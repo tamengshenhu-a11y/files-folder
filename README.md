@@ -146,7 +146,7 @@ Google のログインを使うには、最初に一度、Google Cloud にこの
 - **通知**: 一括ダウンロード中の進み具合を出すのに使います。
 - **正確なアラーム**: 壁紙を決めた時刻に切り替えるのに使います。
 
-## Pawchive Vault
+## Pawchive Vault(アプリ名: Pfile vault)
 
 Pawchive Folder の保存の仕組みを入れ替えた別アプリです(`app-vault`)。メニュー(閲覧・解凍・編集・ダウンロード・壁紙)とそれぞれの動きは Pawchive Folder と同じで、違うのは**ファイルの置き場所**です。
 
@@ -216,7 +216,7 @@ Google ドライブを使うには、Google Cloud でこのアプリを登録す
 
 ### APK と署名
 
-- できあがった APK は `apk/` にあります(`PawchiveVault-<version>-release.apk` と `-debug.apk`)。
+- できあがった APK は `apk/` にあります(`PfileVault-<version>-release.apk` と `-debug.apk`)。
 - どちらも同じ固定の鍵で署名しています。Google の登録(SHA-1)は、署名の鍵ごとに必要だからです。鍵はこのリポジトリには入れていません(公開リポジトリのため)。
 - 自分でビルドするときは、プロジェクト直下に `signing.properties`(git の対象外)を置くか、環境変数 `PAWVAULT_STOREFILE` / `PAWVAULT_STOREPASSWORD` / `PAWVAULT_KEYALIAS` / `PAWVAULT_KEYPASSWORD` で鍵を指定します。指定がないと、release は署名なし、debug はその PC の debug 鍵になります。鍵が変わると SHA-1 も変わるので、Google Cloud に追加の登録が必要です。
 
@@ -251,7 +251,7 @@ JDK 21 と Android SDK(compileSdk 37、minSdk 27)が必要です。
 
 ```sh
 ./gradlew :app-browse-extract:assembleDebug   # Pawchive Folder の debug APK
-./gradlew :app-vault:assembleDebug            # Pawchive Vault の debug APK(PawchiveVault-<version>-debug.apk)
+./gradlew :app-vault:assembleDebug            # Pawchive Vault の debug APK(PfileVault-<version>-debug.apk)
 ./gradlew testDebugUnitTest                   # 単体テスト
 ./gradlew assembleRelease                     # release(署名なし)
 ```
