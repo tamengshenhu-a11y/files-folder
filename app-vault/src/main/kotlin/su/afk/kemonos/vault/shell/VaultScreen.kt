@@ -3,6 +3,8 @@ package su.afk.kemonos.vault.shell
 import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,6 +51,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,9 +65,16 @@ import su.afk.kemonos.vault.store.VaultCache
 import su.afk.kemonos.vault.store.VaultIndex
 import su.afk.kemonos.vault.store.VaultSession
 import su.afk.kemonos.vault.store.VaultStatus
+import su.afk.kemonos.vault.store.ImportPreview
+import su.afk.kemonos.vault.store.ImportProgress
+import su.afk.kemonos.vault.store.ImportStage
+import su.afk.kemonos.vault.store.VaultImporter
 import su.afk.kemonos.vault.store.VaultUploader
 import su.afk.kemonos.vault.ui.formatSize
 import javax.inject.Inject
+
+/** The picked folder being read, then what it holds. */
+data class ImportPreviewState(val found: Int = 0, val preview: ImportPreview? = null, val error: String? = null)
 
 @HiltViewModel
 class VaultViewModel @Inject constructor(
@@ -72,6 +83,7 @@ class VaultViewModel @Inject constructor(
     private val index: VaultIndex,
     private val cache: VaultCache,
     private val uploader: VaultUploader,
+    private val importer: VaultImporter,
 ) : ViewModel() {
 
     val status: StateFlow<VaultStatus> = session.status
@@ -196,6 +208,60 @@ class VaultViewModel @Inject constructor(
     }
 
     val cacheLimit: Long get() = cache.limitBytes
+
+    /** Taking files already on the phone into the vault. */
+    val importProgress: StateFlow<ImportProgress> = importer.progress
+    val importLast = importer.last
+
+    private val _importPreview = MutableStateFlow<ImportPreviewState?>(null)
+    val importPreview: StateFlow<ImportPreviewState?> = _importPreview.asStateFlow()
+    private var scanJob: Job? = null
+
+    /** The folder picker came back: the folder is read through and shown before anything moves. */
+    fun importPicked(uri: Uri?) {
+        if (uri == null) return
+        if (!importer.remember(uri)) {
+            _message.value = "このフォルダを読む許可を得られませんでした。別のフォルダを選んでください。"
+            return
+        }
+        scanJob?.cancel()
+        _importPreview.value = ImportPreviewState()
+        scanJob = viewModelScope.launch {
+            try {
+                val preview = importer.preview(uri) { found -> _importPreview.value = _importPreview.value?.copy(found = found) }
+                _importPreview.value = _importPreview.value?.copy(preview = preview)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _importPreview.value = _importPreview.value?.copy(error = "フォルダを読めませんでした: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun importStart(includeFolder: Boolean, deleteAfter: Boolean) {
+        val preview = _importPreview.value?.preview ?: return
+        _importPreview.value = null
+        importer.start(Uri.parse(preview.uri), preview.folderName, includeFolder, deleteAfter)
+    }
+
+    /** The last folder again, with the same choices: what is already in skips at once. */
+    fun importResume() {
+        val last = importer.lastIfReadable()
+        if (last == null) {
+            _message.value = "前のフォルダを読む許可がなくなりました。もう一度「フォルダを選ぶ」から選んでください。"
+            return
+        }
+        importer.start(Uri.parse(last.uri), last.name, last.includeFolder, last.deleteAfter)
+    }
+
+    fun importCancel() = importer.cancel()
+
+    fun importDismissPreview() {
+        scanJob?.cancel()
+        _importPreview.value = null
+    }
+
+    fun importDismissMessage() = importer.dismissMessage()
 
     fun dismissMessage() {
         _message.value = null
@@ -410,6 +476,7 @@ private fun ReadyVault(
         Button(onClick = vm::uploadNow) { Text("今すぐ送信") }
         OutlinedButton(onClick = vm::refresh, enabled = !syncing) { Text(if (syncing) "読み直し中…" else "ドライブから読み直す") }
     }
+    ImportCard(vm)
     Step(
         "端末内のキャッシュ",
         "表示のために取得した暗号化ファイルを端末に残します（暗号化されたまま。表示時にメモリ上で復号）。" +
@@ -440,4 +507,150 @@ private fun ReadyVault(
         TextButton(onClick = onOther) { Text("別のアカウントにする") }
     }
     Spacer(Modifier.height(24.dp))
+}
+
+/** Where the folder picker opens: the earlier apps' save folder, when there is one. */
+private val IMPORT_START: Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pawchiv")
+
+/**
+ * Files already on the phone into the vault: a folder is picked with
+ * Android's own picker, read through and shown, then copied in the
+ * background and sent like downloads.
+ */
+@Composable
+private fun ImportCard(vm: VaultViewModel) {
+    val progress by vm.importProgress.collectAsStateWithLifecycle()
+    val last by vm.importLast.collectAsStateWithLifecycle()
+    val preview by vm.importPreview.collectAsStateWithLifecycle()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), vm::importPicked)
+    Card {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("端末のファイルを取り込む", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "端末に保存済みのファイル（以前のアプリで保存した「Pawchiv」フォルダなど）を、フォルダを選んで保管庫へ入れます。" +
+                    "ダウンロードと同じく、この端末で暗号化してから Google ドライブへ送ります。選んだフォルダの中の階層は、そのまま保管庫の階層になります。",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "アプリが読めるのは選んだフォルダだけです。端末の一番上や Download フォルダそのものは Android の制限で選べないので、その中のフォルダを選んでください。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (progress.running) {
+                Text(importLine(progress), style = MaterialTheme.typography.bodyMedium)
+                if (progress.total > 0 && progress.stage != ImportStage.SCANNING) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress.handled.toFloat() / progress.total },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                progress.current?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis,
+                    )
+                }
+                OutlinedButton(onClick = vm::importCancel) { Text("中止") }
+            } else {
+                progress.message?.let { text ->
+                    Text(text, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = vm::importDismissMessage) { Text("閉じる") }
+                }
+                Button(onClick = { picker.launch(IMPORT_START) }) { Text("フォルダを選ぶ") }
+                last?.let { folder ->
+                    OutlinedButton(onClick = vm::importResume) { Text("続きから取り込む（${folder.name}）") }
+                }
+            }
+        }
+    }
+    preview?.let { ImportDialog(it, onStart = vm::importStart, onDismiss = vm::importDismissPreview) }
+}
+
+private fun importLine(p: ImportProgress): String = when (p.stage) {
+    ImportStage.SCANNING -> "「${p.folderName.orEmpty()}」を読んでいます…（${p.found} 件）"
+    ImportStage.WAITING -> "送信待ちが多いので、送信が進むのを待っています（${p.handled} / ${p.total} 件）"
+    ImportStage.CONFIRMING -> "送信が済んだものから元のファイルを消しています（消した ${p.deleted} 件・残り ${p.toDelete} 件）"
+    else -> buildString {
+        append("${p.handled} / ${p.total} 件（送信待ちへ ${p.copied} 件・${formatSize(p.copiedBytes)}")
+        if (p.skipped > 0) append("、保管庫にあり ${p.skipped} 件")
+        if (p.failed > 0) append("、読めない ${p.failed} 件")
+        if (p.deleted > 0) append("、元を消した ${p.deleted} 件")
+        append("）")
+    }
+}
+
+@Composable
+private fun ImportDialog(state: ImportPreviewState, onStart: (Boolean, Boolean) -> Unit, onDismiss: () -> Unit) {
+    val preview = state.preview
+    var include by remember(preview?.uri) { mutableStateOf(preview?.suggestIncludeFolder ?: false) }
+    var delete by remember(preview?.uri) { mutableStateOf(false) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(preview?.let { "「${it.folderName}」を取り込む" } ?: "フォルダを読んでいます") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    state.error != null -> Text(state.error)
+                    preview == null -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator()
+                        Text("${state.found} 件…")
+                    }
+                    preview.files == 0 -> Text("取り込めるファイルがありません（隠しファイルと書き込み途中のファイルは除きます）。")
+                    else -> {
+                        Text("${preview.files} 件（${formatSize(preview.bytes)}）", style = MaterialTheme.typography.titleSmall)
+                        val already = preview.already[include] ?: 0
+                        if (already > 0) Text("うち $already 件は保管庫の同じ場所に同じ名前・サイズのものがあるので送りません。")
+                        Text("保管庫での置き場所（例）", style = MaterialTheme.typography.labelLarge)
+                        preview.examples.forEach { relative ->
+                            val shown = if (include) listOf(preview.folderName) + relative else relative
+                            Text(
+                                VaultSession.ROOT_NAME + " / " + shown.joinToString(" / "),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            )
+                        }
+                        CheckLine(include, { include = it }, "フォルダ「${preview.folderName}」ごと入れる")
+                        Text(
+                            "オフにすると、中身を保管庫の一番上に入れます。「Pawchiv」のように 作者 / 投稿 / ファイル の形で保存したフォルダは、オフのままにすると保管庫の階層とそろいます。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        CheckLine(delete, { delete = it }, "送信が済んだら、端末の元のファイルを消す")
+                        if (delete) {
+                            Text(
+                                "1 件ずつ、保管庫に入ったこと（場所・名前・サイズ・日時）を確かめてから消します。送信が終わるまで元のファイルは残ります。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Text(
+                            "取り込みは裏で続きます。送信待ちが 512MB を超えると送信が進むのを待ちながら進め、端末にはファイルの約 2 倍の空きを使います。止まっても「続きから取り込む」で再開できます。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onStart(include, delete) }, enabled = preview != null && preview.files > 0) { Text("取り込む") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } },
+    )
+}
+
+@Composable
+private fun CheckLine(checked: Boolean, onChange: (Boolean) -> Unit, label: String) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = checked, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
 }

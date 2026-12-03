@@ -61,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -188,7 +189,9 @@ fun BrowseScreen(
                 )
                 !state.loading && state.totalInFolder == 0 && state.path.isEmpty() -> EmptyNote(
                     title = "保管庫はまだ空です",
-                    body = "ダウンロードメニューで保存したファイルは、暗号化されて Google ドライブの「${state.rootName}」に入り、ここに表示されます。",
+                    body = "ダウンロードメニューで保存したファイルは、暗号化されて Google ドライブの「${state.rootName}」に入り、ここに表示されます。" +
+                        "端末に保存済みのファイルも、フォルダを選んで取り込めます。",
+                    action = { Button(onClick = onVault) { Text("端末のファイルを取り込む") } },
                 )
                 !state.loading && state.entries.isEmpty() -> EmptyNote(
                     title = if (state.filter.isActive) "条件に合うものがありません" else "このフォルダは空です",

@@ -289,7 +289,7 @@ fun AccessNeeded(rootPath: String, onGrant: () -> Unit, modifier: Modifier = Mod
 
 /** An empty list says what would fill it. */
 @Composable
-fun EmptyNote(title: String, body: String, modifier: Modifier = Modifier) {
+fun EmptyNote(title: String, body: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
     Column(modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(
@@ -298,5 +298,6 @@ fun EmptyNote(title: String, body: String, modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
         )
+        if (action != null) Box(Modifier.padding(top = 16.dp)) { action() }
     }
 }
