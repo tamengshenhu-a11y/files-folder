@@ -38,6 +38,9 @@ class VaultTree private constructor(
 
     fun childrenOf(folderId: String): List<VNode> = children[folderId].orEmpty().mapNotNull { byId[it] }
 
+    /** How many items [folderId] holds (without making the list). */
+    fun countIn(folderId: String): Int = children[folderId]?.size ?: 0
+
     fun childNamed(folderId: String, name: String): VNode? = childrenOf(folderId).firstOrNull { it.name == name }
 
     /** Folder id for path segments below the vault folder; [rootId] for none, null if missing. */

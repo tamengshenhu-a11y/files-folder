@@ -61,6 +61,9 @@ fun formatSize(bytes: Long): String = when {
     else -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
 }
 
+/** Decimal gigabytes, as Google states its limits (750 GB = 750,000,000,000 bytes). */
+fun formatDecimalGb(bytes: Long): String = if (bytes < 10_000_000_000) "%.2f GB".format(bytes / 1e9) else "%.0f GB".format(bytes / 1e9)
+
 private val sameYear = SimpleDateFormat("M/d HH:mm", Locale.JAPAN)
 private val otherYear = SimpleDateFormat("yyyy/M/d", Locale.JAPAN)
 

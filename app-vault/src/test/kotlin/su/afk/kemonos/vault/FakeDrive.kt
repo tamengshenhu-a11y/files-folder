@@ -15,14 +15,35 @@ import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Drive's upload API as far as the vault uses it, on this machine: ids made
  * ahead, files made in one request or through a resumable session, the
- * status of a session, and a file by id. Each answer waits [latencyMs]
- * (the round trip to Drive and its work), and faults can be asked for.
+ * status of a session, a file by id or its content, and the account's room.
+ * Each answer waits [latencyMs] (the round trip to Drive and its work), and
+ * faults can be asked for.
+ *
+ * With [limits] it also refuses as Drive does when one is passed: too many
+ * writes or quota units in a window ("too fast"), the day's upload bytes,
+ * the account's storage. [refusals] counts them by reason.
  */
-class FakeDrive(private val latencyMs: Long) : AutoCloseable {
+class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits()) : AutoCloseable {
+    /**
+     * Drive's limits, in this test's time: at most [writesPerWindow] writes
+     * (new files) in any [writeWindowMs], at most [unitsPerWindow] quota units
+     * in any [unitWindowMs], [dailyBytes] uploaded (a file that starts below
+     * it is taken whole), and [storageLimit] bytes stored.
+     */
+    data class Limits(
+        val writesPerWindow: Int = Int.MAX_VALUE,
+        val writeWindowMs: Long = 1_000,
+        val unitsPerWindow: Int = Int.MAX_VALUE,
+        val unitWindowMs: Long = 1_000,
+        val dailyBytes: Long = Long.MAX_VALUE,
+        val storageLimit: Long? = null,
+    )
+
     class Stored(val id: String, val meta: JsonObject, val content: ByteArray)
     private class Session(val meta: JsonObject, val length: Long) {
         val received = ByteArrayOutputStream()
@@ -41,6 +62,22 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
     @Volatile var loseNextCreateAnswer = false
     /** This many requests to sessions are refused with 503 (Drive down for a while). */
     val refuseSessionRequests = AtomicInteger(0)
+    /** This many requests of any kind are answered 429 "too fast" first. */
+    val tooFastNext = AtomicInteger(0)
+    /** The next content PUT is answered with this 4xx (0: none). */
+    @Volatile var failNextPut = 0
+
+    /** Refusals for a limit, by reason. */
+    val refusals = ConcurrentHashMap<String, AtomicInteger>()
+    fun refused(reason: String): Int = refusals[reason]?.get() ?: 0
+    fun refusedAll(): Int = refusals.values.sumOf { it.get() }
+
+    /** Requests let in: (time, quota units, a write). */
+    private val admitted = ArrayDeque<Triple<Long, Int, Boolean>>()
+    private val uploadedToday = AtomicLong(0)
+    /** The most quota units and writes seen in one window. */
+    @Volatile var peakUnits = 0
+    @Volatile var peakWrites = 0
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 64).apply {
         executor = Executors.newCachedThreadPool()
@@ -57,11 +94,89 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
         requests.getOrPut(kind) { AtomicInteger() }.incrementAndGet()
     }
 
+    private fun refuse(exchange: HttpExchange, code: Int, reason: String) {
+        refusals.getOrPut(reason) { AtomicInteger() }.incrementAndGet()
+        exchange.requestBody.readBytes()
+        reply(exchange, code, """{"error":{"code":$code,"errors":[{"reason":"$reason"}],"message":"$reason"}}""")
+    }
+
+    /** What a request costs (Drive's quota units) and whether it writes. */
+    private fun costOf(method: String, path: String, query: String): Pair<Int, Boolean> = when {
+        path.startsWith("/upload/session/") -> 50 to false
+        path == "/upload/drive/v3/files" -> 50 to true
+        "alt=media" in query -> 200 to false
+        else -> 5 to false
+    }
+
+    /** Lets a request in, or says which limit it passes. */
+    private fun admit(units: Int, write: Boolean): String? = synchronized(admitted) {
+        val now = System.currentTimeMillis()
+        val window = maxOf(limits.writeWindowMs, limits.unitWindowMs)
+        while (admitted.isNotEmpty() && admitted.first().first <= now - window) admitted.removeFirst()
+        val unitsNow = admitted.filter { it.first > now - limits.unitWindowMs }.sumOf { it.second } + units
+        val writesNow = admitted.count { it.third && it.first > now - limits.writeWindowMs } + if (write) 1 else 0
+        when {
+            write && writesNow > limits.writesPerWindow -> "rateLimitExceeded"
+            unitsNow > limits.unitsPerWindow -> "userRateLimitExceeded"
+            else -> {
+                admitted.addLast(Triple(now, units, write))
+                peakUnits = maxOf(peakUnits, unitsNow)
+                if (write) peakWrites = maxOf(peakWrites, writesNow)
+                null
+            }
+        }
+    }
+
+    private fun stored(): Long = files.values.sumOf { it.content.size.toLong() }
+
+    /**
+     * A new file of [length] bytes: refused when the day's bytes are spent
+     * (Drive says "userRateLimitExceeded" then, counted here as "dailyUpload")
+     * or the account is full.
+     */
+    private fun startRefusal(length: Long): Pair<Int, String>? = when {
+        uploadedToday.get() >= limits.dailyBytes -> {
+            refusals.getOrPut("dailyUpload") { AtomicInteger() }.incrementAndGet()
+            403 to "userRateLimitExceeded"
+        }
+        limits.storageLimit != null && stored() + length > limits.storageLimit -> {
+            refusals.getOrPut("storageQuotaExceeded") { AtomicInteger() }.incrementAndGet()
+            403 to "storageQuotaExceeded"
+        }
+        else -> null
+    }
+
     private fun handle(exchange: HttpExchange) {
         val path = exchange.requestURI.path
         val query = exchange.requestURI.rawQuery.orEmpty()
         Thread.sleep(latencyMs)
+        if (tooFastNext.get() > 0 && tooFastNext.decrementAndGet() >= 0) return refuse(exchange, 429, "rateLimitExceeded")
+        val (units, write) = costOf(exchange.requestMethod, path, query)
+        admit(units, write)?.let { reason -> return refuse(exchange, if (reason == "rateLimitExceeded") 429 else 403, reason) }
         when {
+            path == "/drive/v3/about" -> {
+                hit("about")
+                reply(exchange, 200, buildJsonObject {
+                    limits.storageLimit?.let { limit ->
+                        put("storageQuota", buildJsonObject {
+                            put("limit", limit.toString())
+                            put("usage", stored().toString())
+                        })
+                    }
+                    put("maxUploadSize", "5497558138880")
+                }.toString())
+            }
+            path.startsWith("/drive/v3/files/") && exchange.requestMethod == "GET" && "alt=media" in query -> {
+                hit("media")
+                val stored = files[path.removePrefix("/drive/v3/files/")] ?: return reply(exchange, 404, "")
+                val range = exchange.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.split('-')
+                val from = range?.get(0)?.toInt() ?: 0
+                val to = range?.get(1)?.toIntOrNull()?.coerceAtMost(stored.content.size - 1) ?: (stored.content.size - 1)
+                val bytes = stored.content.copyOfRange(from, to + 1)
+                exchange.sendResponseHeaders(if (range != null) 206 else 200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                exchange.close()
+            }
             path == "/drive/v3/files/generateIds" -> {
                 hit("generateIds")
                 val count = Regex("count=(\\d+)").find(query)!!.groupValues[1].toInt()
@@ -80,6 +195,9 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
                 val body = exchange.requestBody.readBytes()
                 val boundary = exchange.requestHeaders.getFirst("Content-Type").substringAfter("boundary=")
                 val (meta, content) = splitMultipart(body, boundary)
+                startRefusal(content.size.toLong())?.let { (code, reason) ->
+                    return reply(exchange, code, """{"error":{"code":$code,"errors":[{"reason":"$reason"}]}}""")
+                }
                 val id = meta["id"]?.jsonPrimitive?.content ?: ("made" + nextId.incrementAndGet())
                 if (files.containsKey(id)) {
                     reply(exchange, 409, """{"error":{"code":409,"errors":[{"reason":"duplicate"}]}}""")
@@ -87,6 +205,7 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
                 }
                 val stored = Stored(id, meta, content)
                 files[id] = stored
+                uploadedToday.addAndGet(content.size.toLong())
                 if (loseNextCreateAnswer) {
                     loseNextCreateAnswer = false
                     exchange.close()
@@ -98,6 +217,9 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
                 hit("start")
                 val meta = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject
                 val length = exchange.requestHeaders.getFirst("X-Upload-Content-Length").toLong()
+                startRefusal(length)?.let { (code, reason) ->
+                    return reply(exchange, code, """{"error":{"code":$code,"errors":[{"reason":"$reason"}]}}""")
+                }
                 val key = "s" + nextId.incrementAndGet()
                 sessions[key] = Session(meta, length)
                 exchange.responseHeaders.add("Location", "$base/upload/session/$key")
@@ -116,6 +238,12 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
                     exchange.requestBody.readBytes()
                 } else {
                     hit("put")
+                    if (failNextPut != 0) {
+                        val code = failNextPut
+                        failNextPut = 0
+                        exchange.requestBody.readBytes()
+                        return reply(exchange, code, """{"error":{"code":$code,"errors":[{"reason":"badRequest"}]}}""")
+                    }
                     val from = range.removePrefix("bytes ").substringBefore('-').toLong()
                     synchronized(session) {
                         check(from == session.received.size().toLong()) { "PUT from $from but Drive has ${session.received.size()}" }
@@ -130,6 +258,7 @@ class FakeDrive(private val latencyMs: Long) : AutoCloseable {
                         val n = input.read(buffer, 0, want)
                         if (n < 0) break
                         synchronized(session) { session.received.write(buffer, 0, n) }
+                        uploadedToday.addAndGet(n.toLong())
                         read += n
                     }
                     if (drop >= 0) {

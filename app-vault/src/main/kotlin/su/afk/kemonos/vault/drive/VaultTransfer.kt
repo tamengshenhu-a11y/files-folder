@@ -1,7 +1,9 @@
 package su.afk.kemonos.vault.drive
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import su.afk.kemonos.vault.crypto.MasterKey
 import su.afk.kemonos.vault.crypto.SealedPlan
 import java.io.File
@@ -37,8 +39,10 @@ interface TransferMemory {
  * app was closed, finds the file made the first time instead of making a
  * second one.
  *
- * Nothing here waits or holds back between files: how many go at once is the
- * caller's choice.
+ * Before a file starts, it must fit in the day's uploads ([budget], under
+ * Drive's 750 GB a day) and in the account's storage ([room]); else nothing
+ * of it is sent and [DriveLimitReached] says until when to wait. The pace of
+ * the requests themselves is [VaultDriveApi.limits]'.
  */
 class VaultTransfer(
     private val api: VaultDriveApi,
@@ -47,6 +51,8 @@ class VaultTransfer(
     /** Only to measure the old way in tests: bytes per request of a resumable upload. */
     private val chunk: Long = Long.MAX_VALUE,
     private val useIds: Boolean = true,
+    private val budget: UploadBudget? = null,
+    private val room: StorageRoom? = null,
 ) {
     private val ids = ArrayDeque<String>()
     private val idLock = Mutex()
@@ -96,6 +102,41 @@ class VaultTransfer(
         sent: (Long) -> Unit = {},
     ): DriveEntry {
         val upload = EncryptedUpload.of(plan, plain)
+        val length = upload.length
+        /** The day's bytes first: counted on the phone, it asks Drive nothing while it is full. */
+        budget?.reserve(length)
+        try {
+            room?.reserve(length)
+        } catch (full: Throwable) {
+            budget?.refund(length)
+            throw full
+        }
+        /** The furthest byte Drive was sent: what a failed upload still counts for. */
+        var furthest = 0L
+        try {
+            val entry = sendNow(tag, upload, encryptedName, parent, properties, modified) { at ->
+                if (at > furthest) furthest = at
+                sent(at)
+            }
+            room?.done(length)
+            return entry
+        } catch (failed: Throwable) {
+            /** Also when the pass is cancelled: the room held must come back. */
+            withContext(NonCancellable) { room?.release(length) }
+            budget?.refund(length - furthest)
+            throw failed
+        }
+    }
+
+    private suspend fun sendNow(
+        tag: String,
+        upload: EncryptedUpload,
+        encryptedName: String,
+        parent: String,
+        properties: Map<String, String>,
+        modified: Long?,
+        sent: (Long) -> Unit,
+    ): DriveEntry {
         val keptId = memory.id(tag)
         val id = keptId ?: nextId()?.also { memory.setId(tag, it) }
 
@@ -114,19 +155,23 @@ class VaultTransfer(
         }
         var state = api.sendResumable(session, upload, from, sent, chunk)
         if (state is UploadState.Expired) {
-            /** The session ran out (about a week) or Drive dropped it: the same bytes go again in a new one. */
+            /** The session ran out (a week), Drive dropped it, or a 4xx asks to start again: the same bytes go in a new one. */
             memory.dropSession(tag)
             if (id != null) api.existing(id)?.let { return it }
             session = api.startUpload(upload, encryptedName, parent, properties, modified, id)
             memory.setSession(tag, session)
             state = api.sendResumable(session, upload, 0, sent, chunk)
         }
-        return (state as? UploadState.Done)?.entry ?: throw DriveHttpException(0, null, "upload session lost")
+        /** Started again and lost again: this file waits for the next pass, the others go on. */
+        return (state as? UploadState.Done)?.entry ?: throw DriveHttpException(400, "sessionLost", "upload session lost twice")
     }
 
     companion object {
-        /** Encrypted size up to which a file goes in one request (Drive's limit for multipart uploads). */
-        const val SMALL_LIMIT = 5L * 1024 * 1024
+        /**
+         * Encrypted size up to which a file goes in one request. Drive takes
+         * "5 MB or less" that way; 4 MiB stays under it however MB is meant.
+         */
+        const val SMALL_LIMIT = 4L * 1024 * 1024
         private const val ID_BATCH = 200
     }
 }

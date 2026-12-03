@@ -473,6 +473,8 @@ private fun ReadyVault(
 ) {
     Step("保管庫は開いています", "アカウント: ${status.account}\n送信待ち: ${upload.waitingFiles} 件（${formatSize(upload.waitingBytes)}）\nこの起動で送信: ${upload.uploaded} 件" +
         (if (upload.active > 0) "\n送信中: ${upload.active} 件を同時に・${formatSize(upload.speed)}/秒" else "") +
+        (if (upload.slowed) "（Google ドライブが混み合っているためペースを落としています）" else "") +
+        "\n24 時間の送信量: ${su.afk.kemonos.vault.ui.formatDecimalGb(upload.dayBytes)} / ${su.afk.kemonos.vault.ui.formatDecimalGb(upload.dayCap)}（Google ドライブの上限 750 GB/日 の内側）" +
         (upload.problem?.let { "\n状態: $it" } ?: "")) {
         Button(onClick = vm::uploadNow) { Text("今すぐ送信") }
         OutlinedButton(onClick = vm::refresh, enabled = !syncing) { Text(if (syncing) "読み直し中…" else "ドライブから読み直す") }

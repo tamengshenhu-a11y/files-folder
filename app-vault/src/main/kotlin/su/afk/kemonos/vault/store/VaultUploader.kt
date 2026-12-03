@@ -40,14 +40,26 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import su.afk.kemonos.vault.crypto.SealedPlan
 import su.afk.kemonos.vault.crypto.VaultMeta
+import su.afk.kemonos.vault.drive.BudgetStore
 import su.afk.kemonos.vault.drive.DriveAuthException
 import su.afk.kemonos.vault.drive.DriveHttpException
+import su.afk.kemonos.vault.drive.DriveLimitReached
+import su.afk.kemonos.vault.drive.DriveLimits
+import su.afk.kemonos.vault.drive.DriveRefusal
+import su.afk.kemonos.vault.drive.DriveShape
+import su.afk.kemonos.vault.drive.LimitKind
+import su.afk.kemonos.vault.drive.StorageRoom
 import su.afk.kemonos.vault.drive.TransferMemory
+import su.afk.kemonos.vault.drive.UploadBudget
 import su.afk.kemonos.vault.drive.VaultTransfer
 import su.afk.kemonos.vault.files.extensionOf
 import su.afk.kemonos.vault.ui.formatSize
 import java.io.File
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,6 +87,13 @@ data class UploadProgress(
     val active: Int = 0,
     /** Bytes a second over the last seconds. */
     val speed: Long = 0,
+    /** Bytes sent to Drive in the last 24 hours, and the most the app sends in that time. */
+    val dayBytes: Long = 0,
+    val dayCap: Long = UploadBudget.DAILY_CAP,
+    /** When the upload goes on by itself after a limit (ms since 1970), if it waits for one. */
+    val resumeAt: Long? = null,
+    /** Drive said "too fast" and the pace is lower for now. */
+    val slowed: Boolean = false,
 )
 
 /**
@@ -90,8 +109,14 @@ data class UploadProgress(
  *
  * Several files go up at once (each on its own connection), new files join
  * while others are still going, small files go in a single request and large
- * ones in a single stream ([VaultTransfer]). Nothing is held back on purpose:
- * the only limits are the connection and the phone.
+ * ones in a single stream ([VaultTransfer]).
+ *
+ * Drive's limits are never reached: every request keeps the pace of
+ * [DriveLimits] (new files at most 2 a second), a file starts only if it fits
+ * in the day's uploads ([UploadBudget], 700 of Drive's 750 GB) and in the
+ * account's storage with room to spare ([StorageRoom]), and paths keep
+ * inside Drive's folder limits ([DriveShape]). When one of those is full the
+ * upload stops by itself and goes on at the time it frees up.
  *
  * A file of the same name and size already in the vault folder is not sent
  * again; another file of the same name gets " (2)" like on the phone.
@@ -134,7 +159,30 @@ class VaultUploader @Inject constructor(
         }
     }
 
-    private val transfer by lazy { VaultTransfer(session.api, memory) }
+    private val budgetPrefs = context.getSharedPreferences("vault_upload_budget", Context.MODE_PRIVATE)
+    private val budget = UploadBudget(object : BudgetStore {
+        override fun load(): Map<Long, Long> =
+            budgetPrefs.all.mapNotNull { (hour, bytes) -> hour.toLongOrNull()?.let { it to ((bytes as? Long) ?: 0L) } }.toMap()
+
+        override fun save(hours: Map<Long, Long>) {
+            budgetPrefs.edit().clear().apply { hours.forEach { (hour, bytes) -> putLong(hour.toString(), bytes) } }.apply()
+        }
+    })
+    private val room by lazy { StorageRoom({ session.api.about() }) }
+    private val transfer by lazy { VaultTransfer(session.api, memory, budget = budget, room = room) }
+
+    /** After a limit: no pass sends anything before this time (ms since 1970); kept across restarts of the app. */
+    private val state = context.getSharedPreferences("vault_upload_state", Context.MODE_PRIVATE)
+    @Volatile private var blockedUntil = state.getLong(KEY_BLOCKED_UNTIL, 0L)
+    @Volatile private var blockedMessage: String? = state.getString(KEY_BLOCKED_MESSAGE, null)
+    /** Passes in a row that ended with Drive still saying "too fast": each waits twice as long. */
+    private val busyStreak = AtomicInteger(0)
+
+    private fun block(until: Long, message: String) {
+        blockedUntil = until
+        blockedMessage = message
+        state.edit().putLong(KEY_BLOCKED_UNTIL, until).putString(KEY_BLOCKED_MESSAGE, message).apply()
+    }
 
     private val _progress = MutableStateFlow(UploadProgress())
     val progress: StateFlow<UploadProgress> = _progress.asStateFlow()
@@ -195,32 +243,71 @@ class VaultUploader @Inject constructor(
         _progress.value = _progress.value.copy(waitingFiles = files, waitingBytes = bytes)
     }
 
-    /** Run by [VaultUploadWorker]. false: try again later (network, Drive busy). */
-    internal suspend fun runPasses(onProgress: suspend (UploadProgress) -> Unit): Boolean {
+    /** How a pass ended. */
+    internal sealed interface PassEnd {
+        /** Done, or stopped for something only the person can fix. */
+        data object Done : PassEnd
+
+        /** Cut off (network, Drive busy): WorkManager tries again soon. */
+        data object Soon : PassEnd
+
+        /** A limit is full: go on at [time]. */
+        data class At(val time: Long) : PassEnd
+    }
+
+    /** Run by [VaultUploadWorker]. */
+    internal suspend fun runPasses(onProgress: suspend (UploadProgress) -> Unit): PassEnd {
         queued.set(false)
         return pass.withLock {
             val wifi = wifiLock()
             try {
-                val ok = withContext(Dispatchers.IO) { engine(onProgress) }
+                val end = withContext(Dispatchers.IO) { engine(onProgress) }
                 outbox.pruneEmpty()
-                ok
+                end
             } finally {
                 runCatching { if (wifi?.isHeld == true) wifi.release() }
                 refreshCounts()
-                _progress.value = _progress.value.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0)
+                _progress.value = _progress.value.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0, dayBytes = budget.used())
             }
         }
     }
 
-    /** Why a pass stops early: [retry] when a later try may go through (network), not when it needs the person. */
-    private class Stop(val retry: Boolean, val message: String)
+    /** When a limit keeps every upload waiting: until then (ms since 1970); null when none does. */
+    internal fun blockedAt(): Long? = blockedUntil.takeIf { it > System.currentTimeMillis() }
 
-    private suspend fun engine(onProgress: suspend (UploadProgress) -> Unit): Boolean = coroutineScope {
+    /** A worker started: the next [kick] enqueues one again. */
+    internal fun workerStarted() = queued.set(false)
+
+    /** A run after a limit frees up, at [time] (the network permitting). */
+    internal fun scheduleAt(time: Long) {
+        val wait = (time - System.currentTimeMillis()).coerceAtLeast(MIN_LATER_MS)
+        val request = OneTimeWorkRequestBuilder<VaultUploadWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInitialDelay(wait, TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_LATER, ExistingWorkPolicy.REPLACE, request)
+    }
+
+    /**
+     * Why a pass stops early: [retry] when a later try may go through
+     * (network), not when it needs the person; [until] when a limit says when.
+     */
+    private class Stop(val retry: Boolean, val message: String, val until: Long? = null)
+
+    private suspend fun engine(onProgress: suspend (UploadProgress) -> Unit): PassEnd = coroutineScope {
         if (session.key() == null || session.place == null) {
             problem = "保管庫が開かれていません（パスフレーズ待ち）。ファイルは端末内で待機しています。"
             publish(running = false)
-            return@coroutineScope true
+            return@coroutineScope PassEnd.Done
         }
+        val blocked = blockedUntil
+        if (System.currentTimeMillis() < blocked) {
+            /** A limit is still full: nothing is sent, not even a question to Drive. */
+            problem = blockedMessage
+            publish(running = false)
+            return@coroutineScope PassEnd.At(blocked)
+        }
+        blockedMessage = null
         pending.set(false)
         wake.tryReceive()
         problem = null
@@ -240,7 +327,7 @@ class VaultUploader @Inject constructor(
         var lastScan = System.currentTimeMillis()
         if (queue.isEmpty()) {
             publish(running = false)
-            return@coroutineScope true
+            return@coroutineScope PassEnd.Done
         }
 
         val ticker = launch {
@@ -314,8 +401,13 @@ class VaultUploader @Inject constructor(
         }
         val stopped = stop.get()
         if (stopped != null) problem = stopped.message
+        if (stopped?.until != null) block(stopped.until, stopped.message)
         publish(running = false)
-        stopped == null || !stopped.retry
+        when {
+            stopped == null || !stopped.retry -> PassEnd.Done
+            stopped.until != null -> PassEnd.At(stopped.until)
+            else -> PassEnd.Soon
+        }
     }
 
     private fun publish(running: Boolean, speed: Long = 0): UploadProgress {
@@ -332,6 +424,10 @@ class VaultUploader @Inject constructor(
             problem = problem,
             active = going.size,
             speed = speed,
+            dayBytes = budget.used(),
+            dayCap = budget.cap,
+            resumeAt = blockedUntil.takeIf { it > System.currentTimeMillis() },
+            slowed = session.api.limits.speed() < 1.0,
         )
         _progress.value = next
         return next
@@ -346,11 +442,33 @@ class VaultUploader @Inject constructor(
             throw cancelled
         } catch (auth: DriveAuthException) {
             stop.compareAndSet(null, Stop(retry = false, message = "Google ドライブの許可が必要です: ${auth.message}"))
+        } catch (limit: DriveLimitReached) {
+            stop.compareAndSet(null, Stop(retry = true, message = waitMessage(limit.kind, limit.until), until = limit.until))
+        } catch (refused: DriveRefusal) {
+            problem = "${file.name}: ${refusalMessage(refused)}"
         } catch (http: DriveHttpException) {
-            if (http.retryable) {
-                stop.compareAndSet(null, Stop(retry = true, message = "アップロードが中断しました (${http.message})。あとで続けます。"))
-            } else {
-                problem = "${file.name}: ${http.message}"
+            val now = System.currentTimeMillis()
+            when {
+                http.dailyLimit -> DriveLimits.nextPacificMidnight(now).let {
+                    stop.compareAndSet(null, Stop(retry = true, message = waitMessage(LimitKind.API_DAILY, it), until = it))
+                }
+                http.storageFull -> {
+                    room.forget()
+                    val until = now + StorageRoom.RETRY_MS
+                    stop.compareAndSet(null, Stop(retry = true, message = waitMessage(LimitKind.STORAGE, until), until = until))
+                }
+                http.rateLimited -> {
+                    /**
+                     * "Too fast" for a minute and a half even at a slower pace:
+                     * another app busy on the account, or its 750 GB a day
+                     * spent elsewhere. 15 minutes, then 30, 60, 120.
+                     */
+                    val until = now + (BUSY_WAIT_MS shl busyStreak.getAndIncrement().coerceAtMost(3))
+                    stop.compareAndSet(null, Stop(retry = true, message = waitMessage(LimitKind.BUSY, until), until = until))
+                }
+                http.shapeLimit -> problem = "${file.name}: Google ドライブのフォルダの上限（1 フォルダ 50 万件・100 階層）に当たるため送れません"
+                http.retryable -> stop.compareAndSet(null, Stop(retry = true, message = "アップロードが中断しました (${http.message})。あとで続けます。"))
+                else -> problem = "${file.name}: ${http.message}"
             }
         } catch (error: Exception) {
             problem = "${file.name}: ${error.message ?: error.javaClass.simpleName}"
@@ -384,8 +502,11 @@ class VaultUploader @Inject constructor(
     private suspend fun uploadOne(file: File) {
         val key = session.key() ?: throw IllegalStateException("vault locked")
         val names = session.nameCipher() ?: throw IllegalStateException("vault locked")
-        val segments = outbox.segmentsOf(file) ?: return
+        /** Deeper than Drive's 100 levels: the deepest folders become one. */
+        val segments = outbox.segmentsOf(file)?.let { DriveShape.fitDepth(it) } ?: return
         val parent = index.ensureFolder(segments.dropLast(1))
+        val inFolder = (index.tree.value?.countIn(parent) ?: 0) + synchronized(claimed) { claimed[parent]?.count { !it.value.up } ?: 0 }
+        if (inFolder >= DriveShape.FOLDER_ITEMS) throw DriveRefusal("folder full")
         val plainSize = file.length()
         val modified = file.lastModified()
         val tag = tagOf(segments, plainSize, modified)
@@ -432,6 +553,7 @@ class VaultUploader @Inject constructor(
                 }
             }
             claimDone(parent, name)
+            busyStreak.set(0)
             index.addLater(entry)
             memory.forget(tag)
             file.delete()
@@ -483,7 +605,9 @@ class VaultUploader @Inject constructor(
         const val CHANNEL = "vault_upload"
         const val NOTIFICATION_ID = 61_001
 
-        /** Files going up at once. */
+        const val WORK_LATER = "vault-upload-later"
+
+        /** Files going up at once (new files still start at most 2 a second: [DriveLimits]). */
         const val PARALLEL = 8
         /** Of those, large ones (a stream each). */
         const val PARALLEL_BIG = 4
@@ -492,6 +616,33 @@ class VaultUploader @Inject constructor(
         private const val SPEED_SAMPLES = 6
         private const val RESCAN_MS = 3_000L
         private const val ID_PREFIX = "id:"
+        /** "Too fast" even at a slow pace: wait this long before trying again. */
+        private const val BUSY_WAIT_MS = 15 * 60_000L
+        private const val MIN_LATER_MS = 60_000L
+        private const val KEY_BLOCKED_UNTIL = "blocked_until"
+        private const val KEY_BLOCKED_MESSAGE = "blocked_message"
+
+        private fun clock(time: Long): String = SimpleDateFormat("M/d HH:mm", Locale.JAPAN).format(Date(time))
+
+        /** What the person reads while the upload waits for [kind] until [until]. */
+        fun waitMessage(kind: LimitKind, until: Long): String = when (kind) {
+            LimitKind.DAILY_UPLOAD ->
+                "24 時間の送信量が ${su.afk.kemonos.vault.ui.formatDecimalGb(UploadBudget.DAILY_CAP)} に達しました（Google ドライブの 1 日 750 GB の上限に触れないための区切り）。${clock(until)} から続きを送ります。"
+            LimitKind.STORAGE ->
+                "Google ドライブの空きが足りません（メールなどのための余裕を残して止めています）。空きを作ると ${clock(until)} ごろ自動で再開します。"
+            LimitKind.API_DAILY ->
+                "Google ドライブの 1 日のリクエスト上限に達しました。${clock(until)}（太平洋時間の 0 時）から続けます。"
+            LimitKind.DAILY_DOWNLOAD ->
+                "Google ドライブの 1 日のダウンロード量の上限が近いため止めています。${clock(until)} から続けます。"
+            LimitKind.BUSY ->
+                "Google ドライブが混み合っているため（同じアカウントの他のアプリなど）、${clock(until)} まで待ってからゆっくり再開します。"
+        }
+
+        private fun refusalMessage(refused: DriveRefusal): String = when (refused.message) {
+            "folder full" -> "このフォルダは Google ドライブの上限（50 万件）に近いため送れません"
+            "one file is larger than a day's uploads" -> "1 日に送れる量（${su.afk.kemonos.vault.ui.formatDecimalGb(UploadBudget.DAILY_CAP)}）より大きいファイルは送れません"
+            else -> "Google ドライブが 1 ファイルで受け付ける大きさを超えています"
+        }
 
         /** [name] is [wanted], or [wanted] with " (n)" added by [freeName]. */
         fun sameOrNumbered(name: String, wanted: String): Boolean {
@@ -531,9 +682,15 @@ class VaultUploadWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        uploader.workerStarted()
+        uploader.blockedAt()?.let { until ->
+            /** A limit is full: no notification, nothing sent; a run is set for when it frees up. */
+            uploader.scheduleAt(until)
+            return Result.success()
+        }
         runCatching { setForeground(info(UploadProgress(running = true))) }
         var lastShown = 0L
-        val ok = uploader.runPasses { progress ->
+        val end = uploader.runPasses { progress ->
             val now = System.currentTimeMillis()
             if (now - lastShown > 1_000) {
                 lastShown = now
@@ -541,7 +698,15 @@ class VaultUploadWorker @AssistedInject constructor(
             }
         }
         uploader.cleanTemp()
-        return if (ok) Result.success() else Result.retry()
+        return when (end) {
+            VaultUploader.PassEnd.Done -> Result.success()
+            VaultUploader.PassEnd.Soon -> Result.retry()
+            is VaultUploader.PassEnd.At -> {
+                /** Nothing to do until the limit frees up: a run is set for then, and this one ends. */
+                uploader.scheduleAt(end.time)
+                Result.success()
+            }
+        }
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = info(UploadProgress(running = true))
@@ -554,7 +719,7 @@ class VaultUploadWorker @AssistedInject constructor(
             progress.current != null && progress.total > 0 ->
                 "${progress.current.substringAfterLast('/')}  ${progress.sent * 100 / progress.total}%  ${formatSize(progress.speed)}/秒"
             else -> "暗号化して送信しています"
-        }
+        } + if (progress.slowed) "（ペースを落としています）" else ""
         val notification = NotificationCompat.Builder(applicationContext, VaultUploader.CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Google ドライブへ保存中（暗号化）")

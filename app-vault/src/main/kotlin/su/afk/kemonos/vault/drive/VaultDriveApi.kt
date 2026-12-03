@@ -31,6 +31,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /** A file or folder as Drive reports it. */
 @Serializable
@@ -70,6 +71,12 @@ data class DriveEntry(
 private data class GeneratedIds(val ids: List<String> = emptyList())
 
 @Serializable
+private data class AboutAnswer(val storageQuota: Quota? = null, val maxUploadSize: String? = null) {
+    @Serializable
+    data class Quota(val limit: String? = null, val usage: String? = null)
+}
+
+@Serializable
 private data class DrivePage(val files: List<DriveEntry> = emptyList(), val nextPageToken: String? = null)
 
 /** Access tokens for the vault account (Drive scope `drive.file`). */
@@ -82,11 +89,40 @@ interface DriveAuth {
 
 class DriveAuthException(message: String, val needsScreen: Boolean = false) : IOException(message)
 
-/** Drive answered with an error. [code] 0: no answer (network). */
-class DriveHttpException(val code: Int, val reason: String?, message: String) : IOException(message) {
+/**
+ * Drive answered with an error. [code] 0: no answer (network). [retryAfterMs]:
+ * how long Drive asked to wait, when it said.
+ */
+class DriveHttpException(
+    val code: Int,
+    val reason: String?,
+    message: String,
+    val retryAfterMs: Long? = null,
+) : IOException(message) {
+    /** "Too fast": 429, or 403 with a rate-limit reason. Tried again after a pause, at a slower pace. */
+    val rateLimited: Boolean
+        get() = code == 429 || reason == "rateLimitExceeded" || reason == "userRateLimitExceeded"
+
+    /** The project's requests for the day are spent (until midnight Pacific time). */
+    val dailyLimit: Boolean get() = reason == "dailyLimitExceeded"
+
+    /** The account's storage is full. */
+    val storageFull: Boolean get() = reason == "storageQuotaExceeded" || reason == "quotaExceeded"
+
+    /** A limit of Drive's folders or items: this file cannot go where it was meant to. */
+    val shapeLimit: Boolean get() = reason in SHAPE_REASONS
+
     val retryable: Boolean
-        get() = code == 0 || code == 408 || code == 429 || code >= 500 ||
-            reason == "rateLimitExceeded" || reason == "userRateLimitExceeded" || reason == "backendError"
+        get() = code == 0 || code == 408 || code >= 500 || rateLimited || reason == "backendError"
+
+    private companion object {
+        val SHAPE_REASONS = setOf(
+            "numChildrenInNonRootLimitExceeded",
+            "myDriveHierarchyDepthLimitExceeded",
+            "activeItemCreationLimitExceeded",
+            "teamDriveFileLimitExceeded",
+        )
+    }
 }
 
 /**
@@ -125,14 +161,21 @@ sealed interface UploadState {
  * Drive API v3, only what the vault needs.
  *
  * Scope `drive.file`: the app sees only the files it made itself, nothing
- * else in the person's Drive. Busy answers (429, 5xx, rate limits) are retried
- * with a growing pause; an expired token is renewed once.
+ * else in the person's Drive.
+ *
+ * Every request first waits its turn in [limits], which keeps the app inside
+ * Drive's limits. Should Drive still say "too fast", every request pauses as
+ * Google asks (2^n seconds plus up to a second, at most 64) and the pace
+ * drops; other busy answers (5xx, a lost connection) are tried again after
+ * the same pause; an expired token is renewed once.
  */
 class VaultDriveApi(
     client: OkHttpClient,
     private val auth: DriveAuth,
     private val base: String = "https://www.googleapis.com",
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    val limits: DriveLimits = DriveLimits(),
+    private val random: Random = Random.Default,
 ) {
     /** Drive's 308 "resume incomplete" must reach the code, not be followed. */
     private val client: OkHttpClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -152,9 +195,20 @@ class VaultDriveApi(
         .build()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    suspend fun get(id: String): DriveEntry = call("GET", "$base/drive/v3/files/$id?fields=${enc(FIELDS)}") { body ->
+    suspend fun get(id: String): DriveEntry = call(DriveCall.READ, "GET", "$base/drive/v3/files/$id?fields=${enc(FIELDS)}") { body ->
         json.decodeFromString(DriveEntry.serializer(), body)
     }
+
+    /** The account's storage and the largest file Drive takes. */
+    suspend fun about(): DriveRoom =
+        call(DriveCall.READ, "GET", "$base/drive/v3/about?fields=${enc("storageQuota(limit,usage),maxUploadSize")}") { body ->
+            val about = json.decodeFromString(AboutAnswer.serializer(), body)
+            DriveRoom(
+                limit = about.storageQuota?.limit?.toLongOrNull(),
+                usage = about.storageQuota?.usage?.toLongOrNull() ?: 0L,
+                maxUploadSize = about.maxUploadSize?.toLongOrNull(),
+            )
+        }
 
     /** Every match of [query], page by page (1000 a page). */
     suspend fun list(query: String, onPage: (List<DriveEntry>) -> Unit = {}): List<DriveEntry> {
@@ -167,7 +221,7 @@ class VaultDriveApi(
                 append("&fields=").append(enc("nextPageToken,files($FIELDS)"))
                 token?.let { append("&pageToken=").append(enc(it)) }
             }
-            val page = call("GET", url) { json.decodeFromString(DrivePage.serializer(), it) }
+            val page = call(DriveCall.LIST, "GET", url) { json.decodeFromString(DrivePage.serializer(), it) }
             all += page.files
             onPage(page.files)
             token = page.nextPageToken
@@ -185,7 +239,7 @@ class VaultDriveApi(
 
     suspend fun createFolder(name: String, parent: String?, properties: Map<String, String>): DriveEntry {
         val meta = metadata(name, parent, properties, DriveEntry.FOLDER_MIME, modified = null)
-        return call("POST", "$base/drive/v3/files?fields=${enc(FIELDS)}", meta.toString().toRequestBody(JSON)) {
+        return call(DriveCall.WRITE, "POST", "$base/drive/v3/files?fields=${enc(FIELDS)}", meta.toString().toRequestBody(JSON)) {
             json.decodeFromString(DriveEntry.serializer(), it)
         }
     }
@@ -202,6 +256,7 @@ class VaultDriveApi(
             append(meta.toString()).append("\r\n--").append(boundary).append("\r\nContent-Type: application/json\r\n\r\n")
         }.toByteArray() + sealedKey + "\r\n--$boundary--".toByteArray()
         return call(
+            DriveCall.WRITE,
             "POST",
             "$base/upload/drive/v3/files?uploadType=multipart&fields=${enc(FIELDS)}",
             body.toRequestBody("multipart/related; boundary=$boundary".toMediaType()),
@@ -210,7 +265,7 @@ class VaultDriveApi(
 
     /** New content for the key file (another passphrase). */
     suspend fun replaceKeyFile(id: String, sealedKey: ByteArray): DriveEntry =
-        call("PATCH", "$base/upload/drive/v3/files/$id?uploadType=media&fields=${enc(FIELDS)}", sealedKey.toRequestBody(JSON)) {
+        call(DriveCall.WRITE, "PATCH", "$base/upload/drive/v3/files/$id?uploadType=media&fields=${enc(FIELDS)}", sealedKey.toRequestBody(JSON)) {
             json.decodeFromString(DriveEntry.serializer(), it)
         }
 
@@ -222,7 +277,8 @@ class VaultDriveApi(
 
     /** The whole file into [out]; [progress] gets the bytes so far. Starts at [from] (to finish a cut-off copy). */
     suspend fun download(id: String, out: OutputStream, from: Long = 0, progress: (Long) -> Unit = {}) {
-        retrying {
+        retrying(DriveCall.DOWNLOAD) {
+            limits.checkDownload()
             withContext(Dispatchers.IO) {
                 val token = auth.token()
                 val request = Request.Builder().url("$base/drive/v3/files/$id?alt=media")
@@ -239,6 +295,7 @@ class VaultDriveApi(
                             val n = input.read(buffer)
                             if (n < 0) break
                             out.write(buffer, 0, n)
+                            limits.downloaded(n.toLong())
                             done += n
                             progress(done)
                         }
@@ -249,7 +306,7 @@ class VaultDriveApi(
     }
 
     suspend fun trash(id: String) {
-        call("PATCH", "$base/drive/v3/files/$id?fields=id", """{"trashed":true}""".toRequestBody(JSON)) { }
+        call(DriveCall.WRITE, "PATCH", "$base/drive/v3/files/$id?fields=id", """{"trashed":true}""".toRequestBody(JSON)) { }
     }
 
     /**
@@ -257,7 +314,7 @@ class VaultDriveApi(
      * id is made at most once, however often the request is sent again.
      */
     suspend fun generateIds(count: Int): List<String> =
-        call("GET", "$base/drive/v3/files/generateIds?count=$count&space=drive&type=files") { body ->
+        call(DriveCall.READ, "GET", "$base/drive/v3/files/generateIds?count=$count&space=drive&type=files") { body ->
             json.decodeFromString(GeneratedIds.serializer(), body).ids
         }
 
@@ -284,7 +341,7 @@ class VaultDriveApi(
     ): DriveEntry {
         val meta = metadata(name, parent, properties, OCTET, modified, id).toString()
         var tried = false
-        return retrying {
+        return retrying(DriveCall.WRITE) {
             if (tried && id != null) existing(id)?.let { return@retrying it }
             tried = true
             withContext(Dispatchers.IO) {
@@ -296,16 +353,22 @@ class VaultDriveApi(
                     .post(SealedMultipart(meta, boundary, upload, sent))
                     .build()
                 uploads.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful && id != null && response.code in 400..499 && response.code != 401 && response.code != 429) {
-                        /** Most likely "this id is taken": made by an earlier try whose answer was lost. */
-                        existing(id)?.let { return@withContext it }
+                    if (!response.isSuccessful) {
+                        val failure = failureOf(response, token)
+                        if (id != null && failure is DriveHttpException && failure.code in 400..499 && failure.mayBeTaken()) {
+                            /** Most likely "this id is taken": made by an earlier try whose answer was lost. */
+                            existing(id)?.let { return@withContext it }
+                        }
+                        throw failure
                     }
-                    check(response, token)
                     json.decodeFromString(DriveEntry.serializer(), response.body.string())
                 }
             }
         }
     }
+
+    /** A 4xx that may mean "the id is taken", not a limit. */
+    private fun DriveHttpException.mayBeTaken(): Boolean = !rateLimited && !storageFull && !dailyLimit && !shapeLimit
 
     /** Starts a resumable upload of [upload]; returns the session address. */
     suspend fun startUpload(
@@ -317,7 +380,7 @@ class VaultDriveApi(
         id: String? = null,
     ): String {
         val meta = metadata(name, parent, properties, OCTET, modified, id)
-        return retrying {
+        return retrying(DriveCall.WRITE) {
             withContext(Dispatchers.IO) {
                 val token = auth.token()
                 val request = Request.Builder()
@@ -336,14 +399,20 @@ class VaultDriveApi(
     }
 
     /** Where Drive stands with [session]. */
-    suspend fun uploadStatus(session: String, upload: EncryptedUpload): UploadState = retrying { putOnce(session, upload, null, 0, {}) }
+    suspend fun uploadStatus(session: String, upload: EncryptedUpload): UploadState =
+        retrying(DriveCall.UPLOAD) { putOnce(session, upload, null, 0, {}) }
 
     /**
      * Sends the rest of [upload] to [session], from [from] (or from what Drive
      * says it has, when null), in one request of at most [chunk] bytes at a
-     * time: by default all that is left, so the stream never stops for an
-     * answer in the middle. A cut-off request asks Drive how far it got and
-     * goes on from there. [position] gets the bytes sent so far.
+     * time (a multiple of 256 KiB, as Drive asks): by default all that is
+     * left, so the stream never stops for an answer in the middle. A cut-off
+     * request asks Drive how far it got and goes on from there. [position]
+     * gets the bytes sent so far.
+     *
+     * As Drive asks: after "too fast" the upload goes on from where it was,
+     * after a pause; after any other 4xx it must start again
+     * ([UploadState.Expired]).
      */
     suspend fun sendResumable(
         session: String,
@@ -354,35 +423,48 @@ class VaultDriveApi(
     ): UploadState {
         var state: UploadState = if (from == null) uploadStatus(session, upload) else UploadState.Partial(from)
         var failures = 0
+        var limited = 0
         var renewed = false
+        val step = (chunk / MIN_CHUNK).coerceAtLeast(1) * MIN_CHUNK
         while (state is UploadState.Partial) {
             val at = state.received
             position(at)
             if (at >= upload.length && upload.length > 0) {
                 /** Everything is there but Drive did not say it is done: ask again. */
                 if (++failures > MAX_RETRIES) throw DriveHttpException(0, null, "upload not finished by Drive")
-                pause(BACKOFF_MS shl minOf(failures - 1, 5))
+                pause(backoff(failures - 1))
                 state = uploadStatus(session, upload)
                 continue
             }
             state = try {
-                val step = chunk.coerceAtLeast(MIN_CHUNK)
+                limits.acquire(DriveCall.UPLOAD)
                 /** All that is left by default; at + step would overflow then. */
                 val until = if (step >= upload.length - at) upload.length else at + step
                 val next = withContext(Dispatchers.IO) { putOnce(session, upload, at, until, position) }
                 if (next is UploadState.Partial && next.received > at) failures = 0
+                limited = 0
                 next
             } catch (_: TokenRenewed) {
                 if (renewed) throw DriveAuthException("Drive refused the renewed token")
                 renewed = true
                 uploadStatus(session, upload)
             } catch (error: IOException) {
-                if (error is DriveAuthException) throw error
-                if (error is DriveHttpException && !error.retryable) throw error
+                if (error is DriveAuthException || error is DriveLimitReached) throw error
+                if (error is DriveHttpException) {
+                    if (error.rateLimited) {
+                        if (++limited > RATE_RETRIES) throw error
+                        slowDown(limited - 1, error)
+                        state = uploadStatus(session, upload)
+                        continue
+                    }
+                    if (error.storageFull || error.dailyLimit || error.shapeLimit) throw error
+                    if (error.code in 400..499) return UploadState.Expired
+                    if (!error.retryable) throw error
+                }
                 if (++failures > MAX_RETRIES) {
                     throw error as? DriveHttpException ?: DriveHttpException(0, null, error.javaClass.simpleName + ": " + error.message)
                 }
-                pause(BACKOFF_MS shl minOf(failures - 1, 5))
+                pause(backoff(failures - 1))
                 uploadStatus(session, upload)
             }
         }
@@ -432,7 +514,7 @@ class VaultDriveApi(
             if (modified != null && modified > 0) put("modifiedTime", DriveEntry.formatTime(modified))
         }
 
-    private suspend fun <T> call(method: String, url: String, body: RequestBody? = null, parse: (String) -> T): T = retrying {
+    private suspend fun <T> call(kind: DriveCall, method: String, url: String, body: RequestBody? = null, parse: (String) -> T): T = retrying(kind) {
         withContext(Dispatchers.IO) {
             val token = auth.token()
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
@@ -445,7 +527,8 @@ class VaultDriveApi(
         }
     }
 
-    private suspend fun callBytes(url: String, range: LongRange?): ByteArray = retrying {
+    private suspend fun callBytes(url: String, range: LongRange?): ByteArray = retrying(DriveCall.DOWNLOAD) {
+        limits.checkDownload()
         withContext(Dispatchers.IO) {
             val token = auth.token()
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
@@ -453,43 +536,72 @@ class VaultDriveApi(
                 .build()
             client.newCall(request).execute().use { response ->
                 check(response, token)
-                response.body.bytes()
+                response.body.bytes().also { limits.downloaded(it.size.toLong()) }
             }
         }
     }
 
     /** A 401 renews the token and is tried again; other errors become [DriveHttpException]. */
     private suspend fun check(response: Response, token: String) {
-        if (response.isSuccessful) return
+        if (!response.isSuccessful) throw failureOf(response, token)
+    }
+
+    private suspend fun failureOf(response: Response, token: String): IOException {
         val text = runCatching { response.body.string() }.getOrDefault("")
         val reason = Regex(""""reason"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
         if (response.code == 401) {
             auth.invalidate(token)
-            throw TokenRenewed()
+            return TokenRenewed()
         }
-        throw DriveHttpException(response.code, reason, "Drive ${response.code} ${reason.orEmpty()}".trim())
+        val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()?.times(1_000)
+        return DriveHttpException(response.code, reason, "Drive ${response.code} ${reason.orEmpty()}".trim(), retryAfter)
     }
 
     private class TokenRenewed : IOException("token renewed")
 
-    private suspend fun <T> retrying(block: suspend () -> T): T {
+    /** Google's pause before try [attempt] + 1: 2^attempt seconds and up to a second more, at most 64 seconds. */
+    private fun backoff(attempt: Int): Long = DriveLimits.backoff(attempt, random.nextLong(0, 1_001))
+
+    /** Drive said "too fast": every request waits (as long as Drive asked, if longer), and the pace drops. */
+    private suspend fun slowDown(attempt: Int, error: DriveHttpException) {
+        val wait = maxOf(backoff(attempt), error.retryAfterMs ?: 0).coerceAtMost(DriveLimits.MAX_BACKOFF_MS * 2)
+        limits.throttled(wait)
+        pause(wait)
+    }
+
+    /**
+     * Waits for [kind]'s turn and runs [block]; tries again after "too fast"
+     * (up to [RATE_RETRIES] times, a minute or two in all) and after a busy
+     * answer or a lost connection (up to [MAX_RETRIES] times).
+     */
+    private suspend fun <T> retrying(kind: DriveCall, block: suspend () -> T): T {
         var attempt = 0
+        var limited = 0
         var renewed = false
         while (true) {
+            limits.acquire(kind)
             try {
                 return block()
             } catch (_: TokenRenewed) {
                 if (renewed) throw DriveAuthException("Drive refused the renewed token")
                 renewed = true
             } catch (error: DriveHttpException) {
+                if (error.rateLimited) {
+                    if (limited >= RATE_RETRIES) throw error
+                    slowDown(limited, error)
+                    limited++
+                    continue
+                }
                 if (!error.retryable || attempt >= MAX_RETRIES) throw error
-                pause(BACKOFF_MS shl attempt)
+                pause(backoff(attempt))
                 attempt++
             } catch (error: DriveAuthException) {
                 throw error
+            } catch (error: DriveLimitReached) {
+                throw error
             } catch (error: IOException) {
                 if (attempt >= MAX_RETRIES) throw DriveHttpException(0, null, error.javaClass.simpleName + ": " + error.message)
-                pause(BACKOFF_MS shl attempt)
+                pause(backoff(attempt))
                 attempt++
             }
         }
@@ -557,7 +669,8 @@ class VaultDriveApi(
         /** Idle upload connections kept for the next file. */
         private const val UPLOAD_CONNECTIONS = 16
         private const val MAX_RETRIES = 5
-        private const val BACKOFF_MS = 1_000L
+        /** Tries after "too fast": with Google's pauses (1, 2, 4 … 32 s and up to a second more) about a minute and a half. */
+        private const val RATE_RETRIES = 6
 
         fun enc(text: String): String = URLEncoder.encode(text, "UTF-8")
 
