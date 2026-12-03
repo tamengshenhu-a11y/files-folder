@@ -24,17 +24,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -51,11 +56,21 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
+import su.afk.kemonos.vault.files.VaultPaths
 import su.afk.kemonos.vault.ui.LocalFileImageLoader
 import su.afk.kemonos.vault.ui.Numeric
+import su.afk.kemonos.vault.ui.VaultPicture
+import su.afk.kemonos.vault.ui.VaultThumb
+import su.afk.kemonos.vault.ui.vaultParts
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
@@ -80,6 +95,31 @@ fun ImageViewer(
         val pager = rememberPagerState(initialPage = start.coerceIn(0, (paths.size - 1).coerceAtLeast(0))) { paths.size }
         var zoomed by remember { mutableStateOf(false) }
         var chrome by remember { mutableStateOf(true) }
+        val context = LocalContext.current
+
+        /**
+         * The next pictures' encrypted copies come ahead, one at a time, while
+         * this one is looked at: a swipe then shows them with no wait. A new
+         * page stops what is no longer near (a cut-off copy goes on later).
+         */
+        LaunchedEffect(pager, paths) {
+            snapshotFlow { pager.settledPage }.collectLatest { page ->
+                val parts = vaultParts(context)
+                for (step in PREFETCH) {
+                    val path = paths.getOrNull(page + step) ?: continue
+                    if (!VaultPaths.isVirtual(path)) continue
+                    val node = parts.root().nodeOf(path) ?: continue
+                    if (node.size > PREFETCH_MAX_BYTES || parts.cache().isLocal(node.id)) continue
+                    try {
+                        parts.cache().local(node.id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        /** Offline or gone: the page itself says so when it is reached. */
+                    }
+                }
+            }
+        }
 
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(
@@ -208,25 +248,98 @@ private fun ZoomableImage(
         /** Decoded at twice the screen, at most 4096 px: sharp when zoomed, without running out of memory. */
         val decode = with(density) { min(4096, (max(maxWidth.toPx(), maxHeight.toPx()) * 2).toInt()) }
 
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(if (su.afk.kemonos.vault.files.VaultPaths.isVirtual(path)) su.afk.kemonos.vault.ui.VaultPicture(path) else File(path))
+        val context = LocalContext.current
+        val vault = VaultPaths.isVirtual(path)
+        /** Raised by "もう一度": a new request (not the failed one from memory). */
+        var attempt by remember(path) { mutableIntStateOf(0) }
+        var state by remember(path) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+        val request = remember(path, decode, attempt) {
+            ImageRequest.Builder(context)
+                .data(if (vault) VaultPicture(path) else File(path))
                 .size(decode, decode)
                 .precision(Precision.INEXACT)
-                .build(),
+                .apply { if (attempt > 0) memoryCacheKeyExtra("attempt", attempt.toString()) }
+                .build()
+        }
+        val zoom = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            }
+        if (vault && state !is AsyncImagePainter.State.Success) {
+            /** The small picture from the list while the whole one comes. */
+            AsyncImage(
+                model = VaultThumb(path),
+                imageLoader = LocalFileImageLoader.current,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = zoom,
+            )
+        }
+        AsyncImage(
+            model = request,
             imageLoader = LocalFileImageLoader.current,
             contentDescription = File(path).name,
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
+            onState = { state = it },
+            modifier = zoom,
         )
+        when (val now = state) {
+            is AsyncImagePainter.State.Loading -> if (vault) Fetching(path)
+            is AsyncImagePainter.State.Error -> Column(
+                Modifier.background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.medium).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("画像を開けませんでした", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    reasonOf(now.result.throwable),
+                    color = Color.White.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { attempt++ }) { Text("もう一度", color = Color.White) }
+            }
+            else -> Unit
+        }
     }
 }
+
+/** How much of the encrypted copy has come, while the picture waits for it. */
+@Composable
+private fun Fetching(path: String) {
+    val context = LocalContext.current
+    val parts = remember { vaultParts(context) }
+    val id = remember(path) { parts.root().nodeOf(path)?.id }
+    val fetching by parts.cache().fetching.collectAsState()
+    val progress = id?.let { fetching[it] }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (progress != null && progress.second > 0) {
+            CircularProgressIndicator(progress = { (progress.first.toFloat() / progress.second).coerceIn(0f, 1f) }, color = Color.White, modifier = Modifier.size(40.dp))
+            Text(
+                "${progress.first * 100 / progress.second}%",
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall.merge(Numeric),
+            )
+        } else {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
+        }
+    }
+}
+
+private fun reasonOf(error: Throwable): String = when (error) {
+    is java.net.UnknownHostException, is java.net.SocketTimeoutException, is java.net.ConnectException -> "通信を確かめてください"
+    is su.afk.kemonos.vault.drive.DriveLimitReached -> "Google ドライブの 1 日の上限に近いため、しばらく読み込みを止めています"
+    is java.io.IOException -> error.message?.let { "読み込みが中断しました（$it）" } ?: "読み込みが中断しました"
+    else -> "この形式は表示できません"
+}
+
+/** Pages read ahead, nearest first (forward is the usual way). */
+private val PREFETCH = listOf(1, 2, -1)
+
+/** Larger files are not read ahead (a video's worth of data for a swipe that may not come). */
+private const val PREFETCH_MAX_BYTES = 40L * 1024 * 1024
 
 private const val MAX_ZOOM = 6f

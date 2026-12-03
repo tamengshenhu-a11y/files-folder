@@ -17,7 +17,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import su.afk.kemonos.vault.crypto.LocalSeal
+import su.afk.kemonos.vault.crypto.MasterKey
+import su.afk.kemonos.vault.crypto.PackDirectory
+import su.afk.kemonos.vault.crypto.VaultPack
 import su.afk.kemonos.vault.drive.DriveEntry
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,7 +32,15 @@ private data class StoredIndex(
     val rootId: String,
     val syncedAt: Long,
     val nodes: List<VNode>,
+    /** Packs of small files: their sealed directory and which members were deleted. */
+    val packs: List<StoredPack> = emptyList(),
 )
+
+@Serializable
+private data class StoredPack(val id: String, val sealed: String, val deleted: List<Int> = emptyList())
+
+/** A pack of small files ([VaultPack]) as this phone knows it. */
+class PackInfo(val id: String, val sealed: ByteArray, val directory: PackDirectory, val deleted: Set<Int>)
 
 /** A full read of the vault from Drive, for the screen. */
 data class SyncState(val running: Boolean = false, val read: Int = 0, val error: String? = null, val syncedAt: Long = 0)
@@ -60,8 +72,17 @@ class VaultIndex @Inject constructor(
     val sync: StateFlow<SyncState> = _sync.asStateFlow()
 
     private var writeJob: Job? = null
+    /** When the oldest change not yet written was made (0: none waiting). */
+    private var firstUnwritten = 0L
     private val addedDuringSync = ArrayList<VNode>()
     private val folderLocks = HashMap<String, Mutex>()
+
+    /** Packs of small files, by Drive id: where each member's bytes are. */
+    private val packs = ConcurrentHashMap<String, PackInfo>()
+    private val packLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** The pack [packId] (for the bytes of its members); null when not known here. */
+    fun pack(packId: String): PackInfo? = packs[packId]
 
     init {
         session.onKeyChanged { scope.launch { loadOrSync() } }
@@ -82,6 +103,11 @@ class VaultIndex @Inject constructor(
             json.decodeFromString(StoredIndex.serializer(), plain.decodeToString())
         }.getOrNull()?.takeIf { it.vaultId == place.vaultId && it.rootId == place.rootId }
         if (stored != null) {
+            packs.clear()
+            stored.packs.forEach { kept ->
+                val sealed = su.afk.kemonos.vault.crypto.Primitives.fromB64Url(kept.sealed) ?: return@forEach
+                openPack(key, kept.id, sealed, kept.deleted.toSet())?.let { packs[kept.id] = it }
+            }
             _tree.value = VaultTree.of(place.rootId, stored.nodes)
             _sync.value = _sync.value.copy(syncedAt = stored.syncedAt)
             if (System.currentTimeMillis() - stored.syncedAt > STALE_MS) refresh()
@@ -95,17 +121,30 @@ class VaultIndex @Inject constructor(
     suspend fun refresh(): Boolean {
         val names = session.nameCipher() ?: return false
         val place = session.place ?: return false
+        val key = session.key() ?: return false
         if (_sync.value.running) return false
         _sync.value = _sync.value.copy(running = true, read = 0, error = null)
         return try {
             val nodes = ArrayList<VNode>()
+            val found = HashMap<String, PackInfo>()
             var read = 0
             session.api.list("appProperties has { key='${VaultSession.PROP_VAULT}' and value='${place.vaultId}' } and trashed = false") { page ->
-                read += page.size
+                page.forEach { entry ->
+                    if (entry.id == place.rootId || entry.id == place.keyFileId) return@forEach
+                    val pack = packOf(key, entry)
+                    if (pack != null) {
+                        found[entry.id] = pack
+                        nodes += membersOf(pack, entry)
+                    } else {
+                        VaultSession.nodeOf(entry, names)?.let(nodes::add)
+                    }
+                }
+                read = nodes.size
                 _sync.value = _sync.value.copy(read = read)
-                page.forEach { entry -> if (entry.id != place.rootId && entry.id != place.keyFileId) VaultSession.nodeOf(entry, names)?.let(nodes::add) }
             }
             lock.withLock {
+                packs.keys.retainAll(found.keys + recentPacks())
+                packs.putAll(found)
                 /** Items this app put up while the listing ran may be missing from its pages. */
                 val late = synchronized(addedDuringSync) { addedDuringSync.toList().also { addedDuringSync.clear() } }
                 _tree.value = VaultTree.of(place.rootId, nodes).plusAll(late)
@@ -120,13 +159,52 @@ class VaultIndex @Inject constructor(
         }
     }
 
-    /** An item this app just put on Drive. */
+    /** An item this app just put on Drive (a pack: every member). */
     suspend fun add(entry: DriveEntry) {
-        val names = session.nameCipher() ?: return
-        val node = VaultSession.nodeOf(entry, names) ?: return
-        lock.withLock { _tree.value = _tree.value?.plus(node) }
-        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += node }
+        val nodes = nodesOf(entry)
+        if (nodes.isEmpty()) return
+        lock.withLock { _tree.value = _tree.value?.plusAll(nodes) }
+        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
         persistSoon()
+    }
+
+    /** The items [entry] shows in the vault: itself, or a pack's members; also learns the pack. */
+    private fun nodesOf(entry: DriveEntry): List<VNode> {
+        val key = session.key() ?: return emptyList()
+        val pack = packOf(key, entry)
+        if (pack != null) {
+            packs[entry.id] = pack
+            synchronized(recent) { recent[entry.id] = System.currentTimeMillis() }
+            return membersOf(pack, entry)
+        }
+        val names = session.nameCipher() ?: return emptyList()
+        return listOfNotNull(VaultSession.nodeOf(entry, names))
+    }
+
+    /** Packs this app put up lately: a listing that started before may not have them. */
+    private val recent = HashMap<String, Long>()
+
+    private fun recentPacks(): Set<String> = synchronized(recent) {
+        val now = System.currentTimeMillis()
+        recent.values.removeAll { now - it > RECENT_MS }
+        recent.keys.toSet()
+    }
+
+    private fun packOf(key: MasterKey, entry: DriveEntry): PackInfo? {
+        if (entry.appProperties[VaultSession.PROP_KIND] != VaultSession.KIND_PACK) return null
+        val sealed = VaultPack.fromProperties(entry.appProperties) ?: return null
+        return openPack(key, entry.id, sealed, VaultPack.deletedOf(entry.appProperties))
+    }
+
+    private fun openPack(key: MasterKey, id: String, sealed: ByteArray, deleted: Set<Int>): PackInfo? =
+        runCatching { PackInfo(id, sealed, VaultPack.open(key, sealed), deleted) }.getOrNull()
+
+    private fun membersOf(pack: PackInfo, entry: DriveEntry): List<VNode> {
+        val parent = entry.parents.firstOrNull() ?: return emptyList()
+        return pack.directory.members.mapIndexedNotNull { i, m ->
+            if (i in pack.deleted) null
+            else VNode(id = VaultPack.memberId(pack.id, i), parent = parent, name = m.name, folder = false, size = m.size, modified = m.modified)
+        }
     }
 
     private val later = ArrayList<VNode>()
@@ -139,11 +217,11 @@ class VaultIndex @Inject constructor(
      * lists are worked out again for it). [flush] shows them at once.
      */
     fun addLater(entry: DriveEntry) {
-        val names = session.nameCipher() ?: return
-        val node = VaultSession.nodeOf(entry, names) ?: return
-        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += node }
+        val nodes = nodesOf(entry)
+        if (nodes.isEmpty()) return
+        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
         synchronized(later) {
-            later += node
+            later += nodes
             if (later.size >= LATER_MAX) {
                 scope.launch { flush() }
             } else if (laterJob?.isActive != true) {
@@ -163,10 +241,44 @@ class VaultIndex @Inject constructor(
         persistSoon()
     }
 
-    /** Moves an item (and what is in it) to the Drive trash; it can be put back from Drive for 30 days. */
+    /**
+     * Moves an item (and what is in it) to the Drive trash; it can be put back
+     * from Drive for 30 days. A member of a pack is marked deleted in the
+     * pack ([VaultPack.DELETED_PROPERTY]); the pack itself goes to the trash
+     * with its last member.
+     */
     suspend fun trash(id: String) {
-        session.api.trash(id)
-        remove(id)
+        val (packId, index) = VaultPack.splitId(id) ?: run {
+            session.api.trash(id)
+            remove(id)
+            return
+        }
+        packLocks.getOrPut(packId) { Mutex() }.withLock {
+            val pack = packs[packId]
+            if (pack == null) {
+                remove(id)
+                return
+            }
+            /** What Drive has now: another phone may have deleted other members meanwhile. */
+            val now = session.api.existing(packId)
+            val there = now?.appProperties?.let(VaultPack::deletedOf).orEmpty()
+            val deleted = pack.deleted + there + index
+            val gone = if (now == null || deleted.size >= pack.directory.size) {
+                if (now != null) session.api.trash(packId)
+                packs.remove(packId)
+                (0 until pack.directory.size).toSet()
+            } else {
+                session.api.setProperties(packId, mapOf(VaultPack.DELETED_PROPERTY to VaultPack.deletedProperty(deleted)))
+                packs[packId] = PackInfo(packId, pack.sealed, pack.directory, deleted)
+                deleted
+            }
+            lock.withLock {
+                var tree = _tree.value
+                gone.forEach { tree = tree?.minus(VaultPack.memberId(packId, it)) }
+                _tree.value = tree
+            }
+            persistSoon()
+        }
     }
 
     suspend fun remove(id: String) {
@@ -187,7 +299,7 @@ class VaultIndex @Inject constructor(
         var at = place.rootId
         for (name in path) {
             val parent = at
-            val known = _tree.value?.childrenOf(parent)?.firstOrNull { it.folder && it.name == name }
+            val known = _tree.value?.folderNamed(parent, name)
             if (known != null) {
                 at = known.id
                 continue
@@ -195,7 +307,7 @@ class VaultIndex @Inject constructor(
             /** One lock per folder to make: different folders are made at the same time, one folder only once. */
             val lock = synchronized(folderLocks) { folderLocks.getOrPut("$parent/$name") { Mutex() } }
             at = lock.withLock {
-                _tree.value?.childrenOf(parent)?.firstOrNull { it.folder && it.name == name }?.id ?: run {
+                _tree.value?.folderNamed(parent, name)?.id ?: run {
                     val encrypted = names.encrypt(name)
                     val found = session.api.children(parent, encrypted).firstOrNull { it.isFolder }
                     val entry = found ?: session.api.createFolder(encrypted, parent, session.propertiesFor(folder = true))
@@ -207,10 +319,20 @@ class VaultIndex @Inject constructor(
         return at
     }
 
+    /**
+     * Writes the index a moment after the last change; during a long run of
+     * changes (an upload) at least every [WRITE_MAX_DELAY_MS], so a closed app
+     * loses little.
+     */
+    @Synchronized
     private fun persistSoon(syncedAt: Long? = null) {
+        val now = System.currentTimeMillis()
+        if (firstUnwritten == 0L) firstUnwritten = now
+        val wait = (WRITE_DELAY_MS).coerceAtMost((firstUnwritten + WRITE_MAX_DELAY_MS - now).coerceAtLeast(0))
         writeJob?.cancel()
         writeJob = scope.launch {
-            delay(WRITE_DELAY_MS)
+            delay(wait)
+            synchronized(this@VaultIndex) { firstUnwritten = 0L }
             write(syncedAt ?: _sync.value.syncedAt)
         }
     }
@@ -219,7 +341,10 @@ class VaultIndex @Inject constructor(
         val key = session.key() ?: return@withContext
         val place = session.place ?: return@withContext
         val tree = _tree.value ?: return@withContext
-        val stored = StoredIndex(place.vaultId, place.rootId, syncedAt, tree.nodes().toList())
+        val nodes = tree.nodes().toList()
+        val live = nodes.mapNotNullTo(HashSet()) { node -> VaultPack.splitId(node.id)?.first }
+        val kept = packs.values.filter { it.id in live }.map { StoredPack(it.id, su.afk.kemonos.vault.crypto.Primitives.toB64Url(it.sealed), it.deleted.sorted()) }
+        val stored = StoredIndex(place.vaultId, place.rootId, syncedAt, nodes, kept)
         val sealed = LocalSeal.seal(key, PURPOSE, json.encodeToString(StoredIndex.serializer(), stored).toByteArray())
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeBytes(sealed)
@@ -232,6 +357,8 @@ class VaultIndex @Inject constructor(
     private companion object {
         const val PURPOSE = "index"
         const val WRITE_DELAY_MS = 1_500L
+        const val WRITE_MAX_DELAY_MS = 10_000L
+        const val RECENT_MS = 10 * 60_000L
         const val LATER_MS = 400L
         const val LATER_MAX = 64
         /** A day: changes from another phone show up by then even without a pull. */

@@ -575,12 +575,22 @@ private fun EntryMenu(
     val addWallpaperFolder = LocalWallpaperFolderAction.current
     val trash = LocalTrashAction.current
     var confirm by remember { mutableStateOf(false) }
+    /** A small file sent in a pack is only marked deleted in it: there is nothing to put in Drive's trash. */
+    val packed = remember(entry.path, expanded, confirm) {
+        (expanded || confirm) && !entry.isDirectory &&
+            su.afk.kemonos.vault.ui.vaultParts(context2).root().nodeOf(entry.path)?.id?.let(su.afk.kemonos.vault.crypto.VaultPack::splitId) != null
+    }
     if (confirm) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("ゴミ箱へ移す") },
-            text = { Text("「${entry.name}」${if (entry.isDirectory) "（中身ごと）" else ""}を Google ドライブのゴミ箱へ移します。30 日以内ならドライブから戻せます。") },
-            confirmButton = { TextButton(onClick = { confirm = false; trash(entry) }) { Text("移す") } },
+            title = { Text(if (packed) "削除" else "ゴミ箱へ移す") },
+            text = {
+                Text(
+                    if (packed) "「${entry.name}」を削除します。まとめて送った小さいファイルの 1 つのため、ドライブのゴミ箱には入らず、元に戻せません。"
+                    else "「${entry.name}」${if (entry.isDirectory) "（中身ごと）" else ""}を Google ドライブのゴミ箱へ移します。30 日以内ならドライブから戻せます。",
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirm = false; trash(entry) }) { Text(if (packed) "削除" else "移す") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("キャンセル") } },
         )
     }
@@ -611,7 +621,7 @@ private fun EntryMenu(
             onDismiss()
             shareFile(context, File(entry.path))
         })
-        DropdownMenuItem(text = { Text("ゴミ箱へ移す") }, onClick = {
+        DropdownMenuItem(text = { Text(if (packed) "削除" else "ゴミ箱へ移す") }, onClick = {
             onDismiss()
             confirm = true
         })

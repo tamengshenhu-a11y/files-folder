@@ -25,6 +25,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -38,8 +40,11 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import su.afk.kemonos.vault.crypto.PackPlan
+import su.afk.kemonos.vault.crypto.Primitives
 import su.afk.kemonos.vault.crypto.SealedPlan
 import su.afk.kemonos.vault.crypto.VaultMeta
+import su.afk.kemonos.vault.crypto.VaultPack
 import su.afk.kemonos.vault.drive.BudgetStore
 import su.afk.kemonos.vault.drive.DriveAuthException
 import su.afk.kemonos.vault.drive.DriveHttpException
@@ -48,6 +53,7 @@ import su.afk.kemonos.vault.drive.DriveLimits
 import su.afk.kemonos.vault.drive.DriveRefusal
 import su.afk.kemonos.vault.drive.DriveShape
 import su.afk.kemonos.vault.drive.LimitKind
+import su.afk.kemonos.vault.drive.PackUpload
 import su.afk.kemonos.vault.drive.StorageRoom
 import su.afk.kemonos.vault.drive.TransferMemory
 import su.afk.kemonos.vault.drive.UploadBudget
@@ -111,6 +117,12 @@ data class UploadProgress(
  * while others are still going, small files go in a single request and large
  * ones in a single stream ([VaultTransfer]).
  *
+ * Small files of one folder go up together as one Drive file ([VaultPack]):
+ * Drive takes only a few new files a second, so 100 small files in one pack
+ * go up about as fast as one file did. Each stays a vault file of its own
+ * inside (its own keys, name and small picture) and is listed, shown and
+ * deleted like any other.
+ *
  * Drive's limits are never reached: every request keeps the pace of
  * [DriveLimits] (new files at most 2 a second), a file starts only if it fits
  * in the day's uploads ([UploadBudget], 700 of Drive's 750 GB) and in the
@@ -130,6 +142,7 @@ class VaultUploader @Inject constructor(
     private val session: VaultSession,
     private val index: VaultIndex,
     private val outbox: VaultOutbox,
+    private val cache: VaultCache,
 ) {
     private val tempDir = File(context.noBackupFilesDir, "upload-tmp").apply { mkdirs() }
     private val sessions = context.getSharedPreferences("vault_upload_sessions", Context.MODE_PRIVATE)
@@ -316,7 +329,10 @@ class VaultUploader @Inject constructor(
         val inFlight = ConcurrentHashMap.newKeySet<String>()
         /** Files that failed in this pass wait for the next one, not for every new file that arrives. */
         val failed = ConcurrentHashMap.newKeySet<String>()
-        val finished = Channel<Boolean>(Channel.UNLIMITED)
+        val finished = Channel<Lane>(Channel.UNLIMITED)
+
+        /** Packs of an earlier run whose answer never came: on Drive or not? */
+        failed += recoverPacks()
 
         fun scan(): ArrayDeque<File> {
             refreshCounts()
@@ -345,25 +361,40 @@ class VaultUploader @Inject constructor(
 
         var running = 0
         var runningBig = 0
+        var runningSmall = 0
         try {
             while (true) {
                 if (stop.get() == null) {
-                    val iterator = queue.iterator()
-                    while (iterator.hasNext() && running < PARALLEL) {
-                        val file = iterator.next()
+                    var at = 0
+                    while (at < queue.size && running < PARALLEL) {
+                        val file = queue[at]
                         val big = file.length() >= VaultTransfer.SMALL_LIMIT
-                        /** Large files share the connection with small ones: some places stay for the small. */
-                        if (big && runningBig >= PARALLEL_BIG) continue
-                        iterator.remove()
+                        /**
+                         * Large files share the connection with small ones: some
+                         * places stay for the small. Small ones wait while a few
+                         * go: Drive takes new files only so fast, and those that
+                         * gather meanwhile go up together in one pack.
+                         */
+                        if (if (big) runningBig >= PARALLEL_BIG else runningSmall >= PARALLEL_SMALL) {
+                            at++
+                            continue
+                        }
+                        queue.removeAt(at)
                         if (!file.isFile || !inFlight.add(file.absolutePath)) continue
+                        val group = if (big) listOf(file) else listOf(file) + gather(queue, file, inFlight)
+                        val lane = if (big) Lane.BIG else Lane.SMALL
                         running++
-                        if (big) runningBig++
+                        if (big) runningBig++ else runningSmall++
                         launch {
                             try {
-                                if (!runOne(file, stop)) failed += file.absolutePath
+                                if (group.size == 1) {
+                                    if (!runOne(file, stop)) failed += file.absolutePath
+                                } else {
+                                    failed += runPack(group, stop)
+                                }
                             } finally {
-                                inFlight.remove(file.absolutePath)
-                                finished.trySend(big)
+                                group.forEach { inFlight.remove(it.absolutePath) }
+                                finished.trySend(lane)
                             }
                         }
                     }
@@ -379,9 +410,9 @@ class VaultUploader @Inject constructor(
                     continue
                 }
                 select {
-                    finished.onReceive { big ->
+                    finished.onReceive { lane ->
                         running--
-                        if (big) runningBig--
+                        if (lane == Lane.BIG) runningBig-- else runningSmall--
                     }
                     wake.onReceive { }
                 }
@@ -433,10 +464,47 @@ class VaultUploader @Inject constructor(
         return next
     }
 
+    private enum class Lane { BIG, SMALL }
+
+    /**
+     * Small files of [first]'s folder still in [queue], taken out of it: they
+     * go up with [first] in one pack (or a few, [PackPlan.build]).
+     */
+    private fun gather(queue: ArrayDeque<File>, first: File, inFlight: MutableSet<String>): List<File> {
+        val folder = first.parentFile ?: return emptyList()
+        var bytes = first.length()
+        val taken = ArrayList<File>()
+        for (file in queue) {
+            if (taken.size + 1 >= VaultPack.MAX_MEMBERS || bytes >= PACK_BYTES) break
+            if (file.parentFile != folder) continue
+            val size = file.length()
+            if (size >= VaultTransfer.SMALL_LIMIT || bytes + size > PACK_BYTES || !file.isFile) continue
+            if (!inFlight.add(file.absolutePath)) continue
+            taken += file
+            bytes += size
+        }
+        if (taken.isNotEmpty()) {
+            val gone = taken.toHashSet()
+            queue.removeAll { it in gone }
+        }
+        return taken
+    }
+
     /** false when [file] did not go up. */
-    private suspend fun runOne(file: File, stop: AtomicReference<Stop?>): Boolean {
+    private suspend fun runOne(file: File, stop: AtomicReference<Stop?>): Boolean =
+        guarded(file.name, stop) { uploadOne(file) }
+
+    /** Paths of [files] that did not go up. */
+    private suspend fun runPack(files: List<File>, stop: AtomicReference<Stop?>): List<String> {
+        val left = files.map { it.absolutePath }.toMutableSet()
+        guarded("${files.first().name} ほか ${files.size - 1} 件", stop) { uploadPack(files) { left -= it.absolutePath } }
+        return left.filter { File(it).isFile }
+    }
+
+    /** Runs [block]; false when it failed, with the reason in [problem] or [stop]. */
+    private suspend fun guarded(label: String, stop: AtomicReference<Stop?>, block: suspend () -> Unit): Boolean {
         try {
-            uploadOne(file)
+            block()
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -445,7 +513,7 @@ class VaultUploader @Inject constructor(
         } catch (limit: DriveLimitReached) {
             stop.compareAndSet(null, Stop(retry = true, message = waitMessage(limit.kind, limit.until), until = limit.until))
         } catch (refused: DriveRefusal) {
-            problem = "${file.name}: ${refusalMessage(refused)}"
+            problem = "$label: ${refusalMessage(refused)}"
         } catch (http: DriveHttpException) {
             val now = System.currentTimeMillis()
             when {
@@ -466,12 +534,12 @@ class VaultUploader @Inject constructor(
                     val until = now + (BUSY_WAIT_MS shl busyStreak.getAndIncrement().coerceAtMost(3))
                     stop.compareAndSet(null, Stop(retry = true, message = waitMessage(LimitKind.BUSY, until), until = until))
                 }
-                http.shapeLimit -> problem = "${file.name}: Google ドライブのフォルダの上限（1 フォルダ 50 万件・100 階層）に当たるため送れません"
+                http.shapeLimit -> problem = "$label: Google ドライブのフォルダの上限（1 フォルダ 50 万件・100 階層）に当たるため送れません"
                 http.retryable -> stop.compareAndSet(null, Stop(retry = true, message = "アップロードが中断しました (${http.message})。あとで続けます。"))
-                else -> problem = "${file.name}: ${http.message}"
+                else -> problem = "$label: ${http.message}"
             }
         } catch (error: Exception) {
-            problem = "${file.name}: ${error.message ?: error.javaClass.simpleName}"
+            problem = "$label: ${error.message ?: error.javaClass.simpleName}"
         }
         return false
     }
@@ -524,16 +592,7 @@ class VaultUploader @Inject constructor(
         active[file.absolutePath] = going
         var done = false
         try {
-            val plan = transfer.prepare(tag, key, plainSize, name) {
-                preparing.withPermit {
-                    val thumb = Thumbs.of(context, file)
-                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionOf(name))
-                    val locked = if (su.afk.kemonos.vault.extract.Unpacker.typeOf(file) != null) {
-                        runCatching { su.afk.kemonos.vault.extract.Unpacker.isEncrypted(file) }.getOrNull()
-                    } else null
-                    SealedPlan.create(key, VaultMeta(name, plainSize, modified, mime, locked), thumb, plainSize)
-                }
-            }
+            val plan = transfer.prepare(tag, key, plainSize, name) { planFor(file, name, plainSize, modified) }
             going.total = plan.cipherSize
             var counted = 0L
             val entry = transfer.send(
@@ -568,9 +627,172 @@ class VaultUploader @Inject constructor(
         }
     }
 
+    /** A new plan for [file]: its small picture, type and whether it is a locked archive, sealed with it. */
+    private suspend fun planFor(file: File, name: String, plainSize: Long, modified: Long): SealedPlan {
+        val key = session.key() ?: throw IllegalStateException("vault locked")
+        return preparing.withPermit {
+            val thumb = Thumbs.of(context, file)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionOf(name))
+            val locked = if (su.afk.kemonos.vault.extract.Unpacker.typeOf(file) != null) {
+                runCatching { su.afk.kemonos.vault.extract.Unpacker.isEncrypted(file) }.getOrNull()
+            } else null
+            SealedPlan.create(key, VaultMeta(name, plainSize, modified, mime, locked), thumb, plainSize)
+        }
+    }
+
+    /** A small file of a pack, with the name it gets in the vault. */
+    private class Member(val file: File, val name: String, val tag: String, val size: Long, val modified: Long)
+
+    /**
+     * [files] (small, one folder) up in packs: as many as fit in one
+     * ([PackPlan.build]), one Drive file each. [up] hears of each file that
+     * went up (or was there already).
+     */
+    private suspend fun uploadPack(files: List<File>, up: (File) -> Unit) = coroutineScope {
+        val key = session.key() ?: throw IllegalStateException("vault locked")
+        val names = session.nameCipher() ?: throw IllegalStateException("vault locked")
+        val folder = outbox.segmentsOf(files.first())?.let { DriveShape.fitDepth(it) }?.dropLast(1) ?: return@coroutineScope
+        val parent = index.ensureFolder(folder)
+        val inFolder = (index.tree.value?.countIn(parent) ?: 0) + synchronized(claimed) { claimed[parent]?.count { !it.value.up } ?: 0 }
+        if (inFolder + files.size > DriveShape.FOLDER_ITEMS) throw DriveRefusal("folder full")
+
+        val members = ArrayList<Member>()
+        for (file in files) {
+            val segments = outbox.segmentsOf(file)?.let { DriveShape.fitDepth(it) } ?: continue
+            val size = file.length()
+            val modified = file.lastModified()
+            val tag = tagOf(segments, size, modified)
+            val name = claimName(parent, file.name, size)
+            if (name == null) {
+                /** Same name and size already in the vault: a repeat download. */
+                memory.forget(tag)
+                file.delete()
+                up(file)
+                waitingFiles.decrementAndGet()
+                waitingBytes.addAndGet(-size)
+                continue
+            }
+            members += Member(file, name, tag, size, modified)
+        }
+        if (members.isEmpty()) return@coroutineScope
+
+        val path = (folder + members.first().name).joinToString("/") + if (members.size > 1) " ほか ${members.size - 1} 件" else ""
+        val going = Going(path, System.currentTimeMillis())
+        val goingKey = "pack:" + members.first().file.absolutePath
+        active[goingKey] = going
+        val done = HashSet<Member>()
+        try {
+            /** Small pictures of all of them at once (a few at a time: [preparing]). */
+            val plans = members.map { m -> async { planFor(m.file, m.name, m.size, m.modified) } }.awaitAll()
+            var rest = members.zip(plans)
+            going.total = plans.sumOf { it.cipherSize }
+            var before = 0L
+            while (rest.isNotEmpty()) {
+                if (rest.size == 1) {
+                    val (m, fresh) = rest.single()
+                    val plan = transfer.prepare(m.tag, key, m.size, m.name) { fresh }
+                    var counted = 0L
+                    val entry = transfer.send(
+                        tag = m.tag, plan = plan, plain = m.file, encryptedName = names.encrypt(plan.meta.name), parent = parent,
+                        properties = session.propertiesFor(folder = false, plainSize = m.size), modified = m.modified,
+                    ) { at ->
+                        going.sent = before + at
+                        if (at > counted) {
+                            sentBytes.addAndGet(at - counted)
+                            counted = at
+                        }
+                    }
+                    finish(listOf(m), parent, done, up)
+                    memory.forget(m.tag)
+                    index.addLater(entry)
+                    break
+                }
+                val pack = PackPlan.build(key, rest.map { it.second to it.first.file }, maxBytes = PACK_BYTES + VaultTransfer.SMALL_LIMIT)
+                val taken = rest.take(pack.plans.size).map { it.first }
+                rest = rest.drop(pack.plans.size)
+                val id = transfer.newId()
+                /** Kept until the pack is in the vault: after a crash, [recoverPacks] looks whether it went up. */
+                if (id != null) sessions.edit().putString(PACK_PREFIX + id, taken.joinToString("\n") { "${it.file.absolutePath}\t${it.size}\t${it.modified}" }).commit()
+                var counted = 0L
+                val entry = transfer.sendPack(
+                    id = id,
+                    upload = PackUpload.of(pack),
+                    encryptedName = PACK_NAME_PREFIX + Primitives.toB64Url(Primitives.randomBytes(12)),
+                    parent = parent,
+                    properties = session.propertiesForPack(pack.sealedDirectory),
+                    modified = null,
+                ) { at ->
+                    going.sent = before + at
+                    if (at > counted) {
+                        sentBytes.addAndGet(at - counted)
+                        counted = at
+                    }
+                }
+                before += pack.length
+                cache.putHeads(entry.id, pack.heads)
+                index.addLater(entry)
+                taken.forEach { memory.forget(it.tag) }
+                finish(taken, parent, done, up)
+                if (id != null) sessions.edit().remove(PACK_PREFIX + id).apply()
+            }
+            busyStreak.set(0)
+        } finally {
+            active.remove(goingKey)
+            members.forEach { if (it !in done) unclaim(parent, it.name) }
+        }
+    }
+
+    /** [went] are in the vault: their plain files go, the counts follow. */
+    private fun finish(went: List<Member>, parent: String, done: MutableSet<Member>, up: (File) -> Unit) {
+        went.forEach { m ->
+            claimDone(parent, m.name)
+            m.file.delete()
+            done += m
+            up(m.file)
+            uploadedCount.incrementAndGet()
+            waitingFiles.decrementAndGet()
+            waitingBytes.addAndGet(-m.size)
+        }
+    }
+
+    /**
+     * Packs sent before whose answer never came (the app was closed): one
+     * that is on Drive goes into the vault and its files leave the phone;
+     * one that is not is forgotten and its files go again. Paths of files
+     * whose pack could not be looked at now (they wait for the next pass).
+     */
+    private suspend fun recoverPacks(): Set<String> {
+        val waiting = HashSet<String>()
+        sessions.all.filterKeys { it.startsWith(PACK_PREFIX) }.forEach { (key, value) ->
+            val id = key.removePrefix(PACK_PREFIX)
+            val members = (value as? String).orEmpty().lines().mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size != 3) null else Triple(File(parts[0]), parts[1].toLongOrNull() ?: -1, parts[2].toLongOrNull() ?: -1)
+            }
+            val found = try {
+                session.api.existing(id)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                waiting += members.map { it.first.absolutePath }
+                return@forEach
+            }
+            if (found != null) {
+                index.add(found)
+                members.forEach { (file, size, modified) ->
+                    if (file.isFile && file.length() == size && file.lastModified() == modified) {
+                        file.delete()
+                        uploadedCount.incrementAndGet()
+                    }
+                }
+            }
+            sessions.edit().remove(key).apply()
+        }
+        return waiting
+    }
+
     /** Temporary files of uploads that no longer have their plain file. */
     fun cleanTemp() {
-        val keys = sessions.all.keys
+        val keys = sessions.all.keys.filter { !it.startsWith(PACK_PREFIX) }
         /** Sessions of the older way (an encrypted copy, *.pvf) cannot go on with streamed bytes: start them again. */
         val edit = sessions.edit()
         keys.filter { !it.startsWith(ID_PREFIX) && !File(tempDir, "$it.head").isFile }.forEach { edit.remove(it) }
@@ -607,11 +829,19 @@ class VaultUploader @Inject constructor(
 
         const val WORK_LATER = "vault-upload-later"
 
-        /** Files going up at once (new files still start at most 2 a second: [DriveLimits]). */
+        /** Files (or packs) going up at once (new files still start at most 2 a second: [DriveLimits]). */
         const val PARALLEL = 8
         /** Of those, large ones (a stream each). */
         const val PARALLEL_BIG = 4
-        private const val PREPARE = 3
+        /** Of those, small files or packs of them: the rest gather meanwhile into the next packs. */
+        const val PARALLEL_SMALL = 4
+        /** Plain bytes a pack gathers at most (it may hold up to [VaultPack.MAX_MEMBERS] files). */
+        const val PACK_BYTES = 48L * 1024 * 1024
+        private const val PACK_PREFIX = "pack:"
+        /** Drive name of a pack: no name of a file of the vault starts so ([su.afk.kemonos.vault.crypto.NameCipher]). */
+        private const val PACK_NAME_PREFIX = "pvp."
+        /** Small pictures made at once (a pack makes many). */
+        private val PREPARE = Runtime.getRuntime().availableProcessors().coerceIn(3, 6)
         private const val TICK_MS = 500L
         private const val SPEED_SAMPLES = 6
         private const val RESCAN_MS = 3_000L

@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -20,6 +21,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSink
+import su.afk.kemonos.vault.crypto.PackPlan
 import su.afk.kemonos.vault.crypto.SealedPlan
 import java.io.File
 import java.io.IOException
@@ -126,17 +128,27 @@ class DriveHttpException(
 }
 
 /**
- * A file to upload, in the vault format: the only thing [VaultDriveApi]
- * sends as file content. Its bytes are made by its [SealedPlan] as they are
- * sent (header, sealed meta, then each segment encrypted from the plain
- * file), so nothing plain can go up and no encrypted copy is kept on the
- * phone. Made only by [of], which checks the plain file is the one planned.
+ * Encrypted bytes to upload: the only thing [VaultDriveApi] sends as file
+ * content. They are made as they are sent ([writeRange]), the same bytes
+ * every time, so nothing plain can go up, no encrypted copy is kept on the
+ * phone, and a cut-off upload goes on from any byte.
  */
-class EncryptedUpload private constructor(val plan: SealedPlan, private val plain: File) {
-    val length: Long get() = plan.cipherSize
+interface SealedUpload {
+    val length: Long
 
     /** Writes encrypted bytes [from] until [until] (exclusive); [sent] gets each part's length. */
-    fun writeRange(from: Long, until: Long, output: OutputStream, sent: (Int) -> Unit = {}) {
+    fun writeRange(from: Long, until: Long, output: OutputStream, sent: (Int) -> Unit = {})
+}
+
+/**
+ * One file in the vault format, made by its [SealedPlan] (header, sealed
+ * meta, then each segment encrypted from the plain file). Made only by
+ * [of], which checks the plain file is the one planned.
+ */
+class EncryptedUpload private constructor(val plan: SealedPlan, private val plain: File) : SealedUpload {
+    override val length: Long get() = plan.cipherSize
+
+    override fun writeRange(from: Long, until: Long, output: OutputStream, sent: (Int) -> Unit) {
         RandomAccessFile(plain, "r").use { raf -> plan.writeRange(raf, from, until, output, sent) }
     }
 
@@ -144,6 +156,23 @@ class EncryptedUpload private constructor(val plan: SealedPlan, private val plai
         fun of(plan: SealedPlan, plain: File): EncryptedUpload {
             if (!plain.isFile || plain.length() != plan.plainSize) throw IOException("not the file that was planned")
             return EncryptedUpload(plan, plain)
+        }
+    }
+}
+
+/** Many small files in one Drive file ([PackPlan]); made only by [of], which checks every file is the one planned. */
+class PackUpload private constructor(val pack: PackPlan) : SealedUpload {
+    override val length: Long get() = pack.length
+
+    override fun writeRange(from: Long, until: Long, output: OutputStream, sent: (Int) -> Unit) =
+        pack.writeRange(from, until, output, sent)
+
+    companion object {
+        fun of(pack: PackPlan): PackUpload {
+            pack.files.zip(pack.plans).forEach { (file, plan) ->
+                if (!file.isFile || file.length() != plan.plainSize) throw IOException("not the file that was planned")
+            }
+            return PackUpload(pack)
         }
     }
 }
@@ -275,24 +304,35 @@ class VaultDriveApi(
     suspend fun readRange(id: String, from: Long, to: Long): ByteArray =
         callBytes("$base/drive/v3/files/$id?alt=media", range = from..to)
 
-    /** The whole file into [out]; [progress] gets the bytes so far. Starts at [from] (to finish a cut-off copy). */
-    suspend fun download(id: String, out: OutputStream, from: Long = 0, progress: (Long) -> Unit = {}) {
+    /**
+     * The file into [out], from [from] until [until] (exclusive; null: its
+     * end); [progress] gets the bytes so far, counted from 0 of the file.
+     * A try cut off goes on from the byte it reached, so nothing is written
+     * twice.
+     */
+    suspend fun download(id: String, out: OutputStream, from: Long = 0, until: Long? = null, progress: (Long) -> Unit = {}) {
+        var done = from
         retrying(DriveCall.DOWNLOAD) {
+            if (until != null && done >= until) return@retrying
             limits.checkDownload()
             withContext(Dispatchers.IO) {
                 val token = auth.token()
                 val request = Request.Builder().url("$base/drive/v3/files/$id?alt=media")
                     .header("Authorization", "Bearer $token")
-                    .apply { if (from > 0) header("Range", "bytes=$from-") }
+                    .apply {
+                        if (until != null) header("Range", "bytes=$done-${until - 1}")
+                        else if (done > 0) header("Range", "bytes=$done-")
+                    }
                     .build()
                 client.newCall(request).execute().use { response ->
                     check(response, token)
-                    if (from > 0 && response.code != 206) throw DriveHttpException(response.code, null, "range not honoured")
-                    var done = from
+                    if ((done > 0 || until != null) && response.code != 206) throw DriveHttpException(response.code, null, "range not honoured")
                     val buffer = ByteArray(1 shl 16)
                     response.body.byteStream().use { input ->
                         while (true) {
-                            val n = input.read(buffer)
+                            val want = if (until == null) buffer.size else minOf(buffer.size.toLong(), until - done).toInt()
+                            if (want <= 0) break
+                            val n = input.read(buffer, 0, want)
                             if (n < 0) break
                             out.write(buffer, 0, n)
                             limits.downloaded(n.toLong())
@@ -300,6 +340,7 @@ class VaultDriveApi(
                             progress(done)
                         }
                     }
+                    if (until != null && done < until) throw DriveHttpException(0, null, "download cut short")
                 }
             }
         }
@@ -307,6 +348,16 @@ class VaultDriveApi(
 
     suspend fun trash(id: String) {
         call(DriveCall.WRITE, "PATCH", "$base/drive/v3/files/$id?fields=id", """{"trashed":true}""".toRequestBody(JSON)) { }
+    }
+
+    /** Sets (or, with a null value, removes) private properties of [id]. */
+    suspend fun setProperties(id: String, properties: Map<String, String?>): DriveEntry {
+        val body = buildJsonObject {
+            putJsonObject("appProperties") { properties.forEach { (k, v) -> put(k, v?.let(::JsonPrimitive) ?: JsonNull) } }
+        }.toString().toRequestBody(JSON)
+        return call(DriveCall.WRITE, "PATCH", "$base/drive/v3/files/$id?fields=${enc(FIELDS)}", body) { text ->
+            json.decodeFromString(DriveEntry.serializer(), text)
+        }
     }
 
     /**
@@ -331,7 +382,7 @@ class VaultDriveApi(
      * the file made the first time instead of making a second one.
      */
     suspend fun uploadSmall(
-        upload: EncryptedUpload,
+        upload: SealedUpload,
         name: String,
         parent: String,
         properties: Map<String, String>,
@@ -372,7 +423,7 @@ class VaultDriveApi(
 
     /** Starts a resumable upload of [upload]; returns the session address. */
     suspend fun startUpload(
-        upload: EncryptedUpload,
+        upload: SealedUpload,
         name: String,
         parent: String,
         properties: Map<String, String>,
@@ -399,7 +450,7 @@ class VaultDriveApi(
     }
 
     /** Where Drive stands with [session]. */
-    suspend fun uploadStatus(session: String, upload: EncryptedUpload): UploadState =
+    suspend fun uploadStatus(session: String, upload: SealedUpload): UploadState =
         retrying(DriveCall.UPLOAD) { putOnce(session, upload, null, 0, {}) }
 
     /**
@@ -416,7 +467,7 @@ class VaultDriveApi(
      */
     suspend fun sendResumable(
         session: String,
-        upload: EncryptedUpload,
+        upload: SealedUpload,
         from: Long?,
         position: (Long) -> Unit = {},
         chunk: Long = Long.MAX_VALUE,
@@ -475,7 +526,7 @@ class VaultDriveApi(
      * One PUT to the session: bytes [from] until [until] of [upload], or no
      * bytes and only the question how far it got when [from] is null.
      */
-    private suspend fun putOnce(session: String, upload: EncryptedUpload, from: Long?, until: Long, position: (Long) -> Unit): UploadState {
+    private suspend fun putOnce(session: String, upload: SealedUpload, from: Long?, until: Long, position: (Long) -> Unit): UploadState {
         val token = auth.token()
         val total = upload.length
         val builder = Request.Builder().url(session).header("Authorization", "Bearer $token")
@@ -613,7 +664,7 @@ class VaultDriveApi(
      * OkHttp has to send it once more.
      */
     private class SealedRange(
-        private val upload: EncryptedUpload,
+        private val upload: SealedUpload,
         private val from: Long,
         private val until: Long,
         private val position: (Long) -> Unit,
@@ -635,7 +686,7 @@ class VaultDriveApi(
     private class SealedMultipart(
         meta: String,
         boundary: String,
-        private val upload: EncryptedUpload,
+        private val upload: SealedUpload,
         private val sent: (Long) -> Unit,
     ) : RequestBody() {
         private val type = "multipart/related; boundary=$boundary".toMediaType()

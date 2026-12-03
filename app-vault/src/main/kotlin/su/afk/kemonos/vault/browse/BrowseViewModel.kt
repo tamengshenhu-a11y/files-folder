@@ -10,7 +10,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -132,11 +134,19 @@ class BrowseViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            combine(root.layout, root.index.tree) { l, t -> l to t }.collect { (l, t) ->
+            /**
+             * While files go up the tree changes several times a second: the
+             * list follows at most every [TREE_GAP_MS] (the newest tree each
+             * time), so scrolling stays smooth. Moves of the person's own are
+             * shown at once ([reload] from them).
+             */
+            combine(root.layout, root.index.tree) { l, t -> l to t }.conflate().collect { (l, t) ->
+                val opened = tree == null && t != null
                 layout = l
                 tree = t
                 _state.update { it.copy(open = t != null, presentLevels = Level.present(l.creatorDepth)) }
                 reload()
+                if (!opened) delay(TREE_GAP_MS)
             }
         }
         viewModelScope.launch { root.index.sync.collect { s -> _state.update { it.copy(sync = s) } } }
@@ -275,15 +285,19 @@ class BrowseViewModel @Inject constructor(
         loadPreviews(raw)
     }
 
-    /** Moves a file or folder to the Drive trash. */
+    /** Moves a file or folder to the Drive trash (a file of a pack: deleted from the pack). */
     fun trash(entry: Entry) {
         val node = root.nodeOf(entry.path) ?: return
+        val packed = su.afk.kemonos.vault.crypto.VaultPack.splitId(node.id) != null
         viewModelScope.launch {
             val ok = runCatching { root.index.trash(node.id) }.isSuccess
             if (ok) cache.forget(node.id)
             _state.update {
-                it.copy(notice = if (ok) "「${entry.name}」を Google ドライブのゴミ箱へ移しました（30 日以内ならドライブから戻せます）。"
-                else "「${entry.name}」を削除できませんでした。通信を確かめてください。")
+                it.copy(notice = when {
+                    !ok -> "「${entry.name}」を削除できませんでした。通信を確かめてください。"
+                    packed -> "「${entry.name}」を削除しました（まとめて送った小さいファイルの 1 つのため、ドライブのゴミ箱には入りません）。"
+                    else -> "「${entry.name}」を Google ドライブのゴミ箱へ移しました（30 日以内ならドライブから戻せます）。"
+                })
             }
         }
     }
@@ -374,7 +388,7 @@ class BrowseViewModel @Inject constructor(
                 isDirectory = node.folder,
                 size = stats?.bytes ?: node.size,
                 modified = stats?.newest?.takeIf { it > 0 } ?: node.modified,
-                childCount = if (node.folder) t.childrenOf(node.id).size else -1,
+                childCount = if (node.folder) t.countIn(node.id) else -1,
             )
         }
     }
@@ -389,5 +403,6 @@ class BrowseViewModel @Inject constructor(
         const val KEY_PREVIEW_REVERSED = "preview_reversed"
         const val KEY_VIEW_MODES = "view_modes"
         const val PREVIEW_LIMIT = 20
+        const val TREE_GAP_MS = 800L
     }
 }

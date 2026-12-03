@@ -375,6 +375,12 @@ class VaultSession @Inject constructor(
     }
 
     /** Properties every vault item carries on Drive: which vault it is in, folder or file, plain size. */
+    /** Properties of a pack of small files: its directory goes with them ([VaultPack.toProperties]). */
+    fun propertiesForPack(sealedDirectory: ByteArray): Map<String, String> {
+        val vaultId = place?.vaultId ?: error("vault not open")
+        return mapOf(PROP_VAULT to vaultId, PROP_KIND to KIND_PACK) + su.afk.kemonos.vault.crypto.VaultPack.toProperties(sealedDirectory)
+    }
+
     fun propertiesFor(folder: Boolean, plainSize: Long = -1): Map<String, String> {
         val vaultId = place?.vaultId ?: error("vault not open")
         return buildMap {
@@ -396,6 +402,8 @@ class VaultSession @Inject constructor(
         const val PROP_VAULT = "pv"
         const val PROP_KIND = "pk"
         const val PROP_PLAIN_SIZE = "ps"
+        /** [PROP_KIND] of a pack of small files. */
+        const val KIND_PACK = "p"
 
         private const val PREFS = "vault_session"
         private const val KEY_ACCOUNT = "account"

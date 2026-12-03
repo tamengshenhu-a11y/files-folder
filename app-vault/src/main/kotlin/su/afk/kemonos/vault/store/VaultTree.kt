@@ -1,6 +1,7 @@
 package su.afk.kemonos.vault.store
 
 import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One file or folder in the vault, with its real name (decrypted).
@@ -41,13 +42,32 @@ class VaultTree private constructor(
     /** How many items [folderId] holds (without making the list). */
     fun countIn(folderId: String): Int = children[folderId]?.size ?: 0
 
-    fun childNamed(folderId: String, name: String): VNode? = childrenOf(folderId).firstOrNull { it.name == name }
+    /** The names in one folder, made the first time it is looked in (every picture of a list looks up its path). */
+    private class Names(val any: Map<String, VNode>, val folders: Map<String, VNode>)
+
+    private val names = ConcurrentHashMap<String, Names>()
+
+    private fun namesIn(folderId: String): Names = names.getOrPut(folderId) {
+        val any = HashMap<String, VNode>()
+        val folders = HashMap<String, VNode>()
+        /** The first of a name wins, as a walk through the list would find it. */
+        childrenOf(folderId).forEach { node ->
+            any.putIfAbsent(node.name, node)
+            if (node.folder) folders.putIfAbsent(node.name, node)
+        }
+        Names(any, folders)
+    }
+
+    fun childNamed(folderId: String, name: String): VNode? = namesIn(folderId).any[name]
+
+    /** The folder [name] in [folderId]. */
+    fun folderNamed(folderId: String, name: String): VNode? = namesIn(folderId).folders[name]
 
     /** Folder id for path segments below the vault folder; [rootId] for none, null if missing. */
     fun folderAt(path: List<String>): String? {
         var at = rootId
         for (name in path) {
-            at = childrenOf(at).firstOrNull { it.folder && it.name == name }?.id ?: return null
+            at = folderNamed(at, name)?.id ?: return null
         }
         return at
     }
@@ -94,18 +114,27 @@ class VaultTree private constructor(
 
     fun plus(node: VNode): VaultTree = plusAll(listOf(node))
 
+    /**
+     * With [nodes] added (or changed: the last of an id wins). Each folder's
+     * list is copied once however many arrive in it (a pack brings a hundred).
+     */
     fun plusAll(nodes: Collection<VNode>): VaultTree {
         if (nodes.isEmpty()) return this
+        val last = LinkedHashMap<String, VNode>()
+        nodes.forEach { last[it.id] = it }
         val nextById = HashMap(byId)
-        val nextChildren = HashMap<String, List<String>>(children)
-        nodes.forEach { node ->
+        val leaving = HashMap<String, MutableSet<String>>()
+        val arriving = HashMap<String, MutableList<String>>()
+        last.values.forEach { node ->
             val old = nextById.put(node.id, node)
-            if (old != null && old.parent != node.parent) {
-                nextChildren[old.parent] = nextChildren[old.parent].orEmpty() - old.id
-            }
-            if (old == null || old.parent != node.parent) {
-                nextChildren[node.parent] = nextChildren[node.parent].orEmpty() + node.id
-            }
+            if (old != null && old.parent != node.parent) leaving.getOrPut(old.parent) { HashSet() }.add(node.id)
+            if (old == null || old.parent != node.parent) arriving.getOrPut(node.parent) { ArrayList() }.add(node.id)
+        }
+        val nextChildren = HashMap<String, List<String>>(children)
+        (leaving.keys + arriving.keys).forEach { parent ->
+            val gone = leaving[parent]
+            val kept = children[parent].orEmpty().let { list -> if (gone == null) list else list.filter { it !in gone } }
+            nextChildren[parent] = kept + arriving[parent].orEmpty()
         }
         return VaultTree(rootId, nextById, nextChildren)
     }

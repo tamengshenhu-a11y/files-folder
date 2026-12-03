@@ -102,7 +102,50 @@ class VaultTransfer(
         sent: (Long) -> Unit = {},
     ): DriveEntry {
         val upload = EncryptedUpload.of(plan, plain)
-        val length = upload.length
+        return reserved(upload.length, sent) { onSent ->
+            val keptId = memory.id(tag)
+            val id = keptId ?: nextId()?.also { memory.setId(tag, it) }
+            sendNow(
+                upload, encryptedName, parent, properties, modified, id,
+                /** After a restart the file may already be there, made by a session whose answer was lost. */
+                checkFirst = keptId != null,
+                session = { memory.session(tag) },
+                keep = { url -> if (url == null) memory.dropSession(tag) else memory.setSession(tag, url) },
+                sent = onSent,
+            )
+        }
+    }
+
+    /**
+     * An id for a new pack (null: Drive makes none). The caller keeps it
+     * before [sendPack], so a pack whose answer was lost (the app closed) is
+     * found on Drive afterwards instead of being sent twice.
+     */
+    suspend fun newId(): String? = nextId()
+
+    /**
+     * Sends many small files as one Drive file ([PackUpload]): one write for
+     * all of them. Its upload session is kept only while this runs: after a
+     * restart the files are packed anew (unless [id] shows it went up).
+     */
+    suspend fun sendPack(
+        id: String?,
+        upload: PackUpload,
+        encryptedName: String,
+        parent: String,
+        properties: Map<String, String>,
+        modified: Long?,
+        sent: (Long) -> Unit = {},
+    ): DriveEntry = reserved(upload.length, sent) { onSent ->
+        var session: String? = null
+        sendNow(upload, encryptedName, parent, properties, modified, id, checkFirst = false, session = { session }, keep = { session = it }, sent = onSent)
+    }
+
+    /**
+     * Holds the day's bytes and the account's room for [length] while [block]
+     * sends, and gives back what did not go up.
+     */
+    private suspend fun reserved(length: Long, sent: (Long) -> Unit, block: suspend (sent: (Long) -> Unit) -> DriveEntry): DriveEntry {
         /** The day's bytes first: counted on the phone, it asks Drive nothing while it is full. */
         budget?.reserve(length)
         try {
@@ -114,7 +157,7 @@ class VaultTransfer(
         /** The furthest byte Drive was sent: what a failed upload still counts for. */
         var furthest = 0L
         try {
-            val entry = sendNow(tag, upload, encryptedName, parent, properties, modified) { at ->
+            val entry = block { at ->
                 if (at > furthest) furthest = at
                 sent(at)
             }
@@ -129,38 +172,37 @@ class VaultTransfer(
     }
 
     private suspend fun sendNow(
-        tag: String,
-        upload: EncryptedUpload,
+        upload: SealedUpload,
         encryptedName: String,
         parent: String,
         properties: Map<String, String>,
         modified: Long?,
+        id: String?,
+        checkFirst: Boolean,
+        session: () -> String?,
+        keep: (String?) -> Unit,
         sent: (Long) -> Unit,
     ): DriveEntry {
-        val keptId = memory.id(tag)
-        val id = keptId ?: nextId()?.also { memory.setId(tag, it) }
-
         if (upload.length <= smallLimit) {
             return api.uploadSmall(upload, encryptedName, parent, properties, modified, id, sent)
         }
 
-        var session = memory.session(tag)
+        var url = session()
         var from: Long? = null
-        if (session == null) {
-            /** After a restart the file may already be there, made by a session whose answer was lost. */
-            if (keptId != null) api.existing(keptId)?.let { return it }
-            session = api.startUpload(upload, encryptedName, parent, properties, modified, id)
-            memory.setSession(tag, session)
+        if (url == null) {
+            if (checkFirst && id != null) api.existing(id)?.let { return it }
+            url = api.startUpload(upload, encryptedName, parent, properties, modified, id)
+            keep(url)
             from = 0
         }
-        var state = api.sendResumable(session, upload, from, sent, chunk)
+        var state = api.sendResumable(url, upload, from, sent, chunk)
         if (state is UploadState.Expired) {
             /** The session ran out (a week), Drive dropped it, or a 4xx asks to start again: the same bytes go in a new one. */
-            memory.dropSession(tag)
+            keep(null)
             if (id != null) api.existing(id)?.let { return it }
-            session = api.startUpload(upload, encryptedName, parent, properties, modified, id)
-            memory.setSession(tag, session)
-            state = api.sendResumable(session, upload, 0, sent, chunk)
+            url = api.startUpload(upload, encryptedName, parent, properties, modified, id)
+            keep(url)
+            state = api.sendResumable(url, upload, 0, sent, chunk)
         }
         /** Started again and lost again: this file waits for the next pass, the others go on. */
         return (state as? UploadState.Done)?.entry ?: throw DriveHttpException(400, "sessionLost", "upload session lost twice")

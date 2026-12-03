@@ -7,17 +7,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import su.afk.kemonos.vault.crypto.FileByteSource
 import su.afk.kemonos.vault.crypto.VaultFormat
 import su.afk.kemonos.vault.crypto.VaultHead
+import su.afk.kemonos.vault.crypto.VaultPack
 import su.afk.kemonos.vault.crypto.VaultReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,19 +33,26 @@ import javax.inject.Singleton
  *
  * Unpacking and the layer editor need a real file: [materialize] writes one in
  * the app's private storage for as long as the work takes ([VaultWork]).
+ *
+ * A member of a pack of small files ([VaultPack]) is kept like a file of its
+ * own: its head and its content are read from the pack (ranges of it), and
+ * the heads of a whole pack come in one read, since its members share a
+ * folder and are shown together.
  */
 @Singleton
 class VaultCache @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val session: VaultSession,
+    private val index: VaultIndex,
 ) {
     private val filesDir = File(context.cacheDir, "vault-files").apply { mkdirs() }
     private val headsDir = File(context.cacheDir, "vault-heads").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("vault_cache", Context.MODE_PRIVATE)
 
     private val heads = object : LruCache<String, VaultHead>(HEAD_MEMORY) {}
-    private val headLocks = ConcurrentHashMap<String, Mutex>()
-    private val fileLocks = ConcurrentHashMap<String, Mutex>()
+    /** Locks by id, taken out again when no one holds them, so the maps stay small however long the app runs. */
+    private val headLocks = Locks()
+    private val fileLocks = Locks()
 
     /** Bytes of a file being fetched now, by Drive id, for progress. */
     private val _fetching = MutableStateFlow<Map<String, Pair<Long, Long>>>(emptyMap())
@@ -65,8 +73,10 @@ class VaultCache @Inject constructor(
     suspend fun head(id: String): VaultHead? {
         heads.get(id)?.let { return it }
         val key = session.key() ?: return null
-        return headLocks.getOrPut(id) { Mutex() }.withLock {
-            heads.get(id)?.let { return@withLock it }
+        /** The members of a pack wait for one read of all their heads. */
+        val lockId = VaultPack.splitId(id)?.first ?: id
+        return headLocks.with(lockId) {
+            heads.get(id)?.let { return@with it }
             withContext(Dispatchers.IO) {
                 val bytes = headBytes(id) ?: return@withContext null
                 runCatching { VaultHead.parse(bytes, key) }.getOrNull()?.also { heads.put(id, it) }
@@ -74,10 +84,41 @@ class VaultCache @Inject constructor(
         }
     }
 
+    /**
+     * Keeps the heads of a pack just sent ([heads] in member order), so its
+     * pictures show with no read from Drive.
+     */
+    fun putHeads(packId: String, heads: List<ByteArray>) {
+        heads.forEachIndexed { i, bytes -> runCatching { File(headsDir, VaultPack.memberId(packId, i)).writeBytes(bytes) } }
+        trimHeads()
+    }
+
+    @Volatile private var headsTrimmedAt = 0L
+
+    /**
+     * Heads kept on disk stay under [HEADS_LIMIT] (oldest written go first):
+     * a whole pack's come at once, so without this they would only grow.
+     * Looked at most once a minute.
+     */
+    private fun trimHeads() {
+        val now = System.currentTimeMillis()
+        if (now - headsTrimmedAt < 60_000) return
+        headsTrimmedAt = now
+        val files = headsDir.listFiles().orEmpty().filter { it.isFile }
+        var total = files.sumOf { it.length() }
+        if (total <= HEADS_LIMIT) return
+        files.sortedBy { it.lastModified() }.forEach { file ->
+            if (total <= HEADS_LIMIT * 3 / 4) return
+            total -= file.length()
+            file.delete()
+        }
+    }
+
     private suspend fun headBytes(id: String): ByteArray? {
         val onDisk = File(headsDir, id)
         if (onDisk.isFile) return onDisk.readBytes()
         val local = File(filesDir, id)
+        VaultPack.splitId(id)?.let { (packId, member) -> if (!local.isFile) return packHead(packId, member) }
         val bytes = if (local.isFile) {
             FileByteSource(local).use { src ->
                 val start = ByteArray(VaultFormat.HEADER_SIZE).also { src.readFully(0, it, 0, it.size) }
@@ -92,7 +133,36 @@ class VaultCache @Inject constructor(
             else runCatching { session.api.readRange(id, 0, need.toLong() - 1) }.getOrNull() ?: return null
         }
         runCatching { onDisk.writeBytes(bytes) }
+        trimHeads()
         return bytes
+    }
+
+    /**
+     * Head [member] of pack [packId]: the heads of the whole pack in one read
+     * (one request for every picture of the folder's pack), kept on disk.
+     */
+    private suspend fun packHead(packId: String, member: Int): ByteArray? {
+        val pack = index.pack(packId)?.directory ?: return null
+        if (member !in 0 until pack.size) return null
+        val start = pack.headsStart
+        val end = pack.contentsStart
+        if (end - start > HEADS_READ_MAX) {
+            val from = pack.headStart(member)
+            return runCatching { session.api.readRange(packId, from, from + pack.members[member].headLength - 1) }.getOrNull()
+                ?.also { runCatching { File(headsDir, VaultPack.memberId(packId, member)).writeBytes(it) } }
+        }
+        val all = runCatching { session.api.readRange(packId, start, end - 1) }.getOrNull() ?: return null
+        if (all.size.toLong() != end - start) return null
+        var mine: ByteArray? = null
+        for (i in 0 until pack.size) {
+            val at = (pack.headStart(i) - start).toInt()
+            val bytes = all.copyOfRange(at, at + pack.members[i].headLength)
+            if (i == member) mine = bytes
+            val file = File(headsDir, VaultPack.memberId(packId, i))
+            if (!file.isFile) runCatching { file.writeBytes(bytes) }
+        }
+        trimHeads()
+        return mine
     }
 
     fun thumbnailCached(id: String): ByteArray? = heads.get(id)?.thumbnail
@@ -106,34 +176,79 @@ class VaultCache @Inject constructor(
      * A cut-off fetch continues where it stopped.
      */
     suspend fun local(id: String, progress: (done: Long, total: Long) -> Unit = { _, _ -> }): File =
-        fileLocks.getOrPut(id) { Mutex() }.withLock {
+        fileLocks.with(id) {
             val target = File(filesDir, id)
             if (target.isFile) {
                 target.setLastModified(System.currentTimeMillis())
-                return@withLock target
+                return@with target
             }
             withContext(Dispatchers.IO) {
-                val entry = session.api.get(id)
-                val total = entry.bytes
                 val part = File(filesDir, "$id.part")
-                val from = if (part.isFile && part.length() < total) part.length() else 0L
-                if (from == 0L) part.delete()
                 try {
-                    FileOutputStream(part, from > 0).use { out ->
-                        session.api.download(id, out, from) { done ->
-                            _fetching.value = _fetching.value + (id to (done to total))
-                            progress(done, total)
-                        }
-                    }
+                    val member = VaultPack.splitId(id)
+                    val total = if (member != null) fetchMember(id, member.first, member.second, part, progress)
+                    else fetchFile(id, part, progress)
+                    if (total >= 0 && part.length() != total) throw IOException("download incomplete")
                 } finally {
-                    _fetching.value = _fetching.value - id
+                    _fetching.update { it - id }
                 }
-                if (total >= 0 && part.length() != total) throw IOException("download incomplete")
                 if (!part.renameTo(target)) throw IOException("cannot keep the download")
                 trim(keep = id)
                 target
             }
         }
+
+    /** A file of its own into [part], going on from a cut-off copy; its size. */
+    private suspend fun fetchFile(id: String, part: File, progress: (Long, Long) -> Unit): Long {
+        val total = session.api.get(id).bytes
+        val from = if (part.isFile && part.length() < total) part.length() else 0L
+        if (from == 0L) part.delete()
+        val shown = Shown()
+        FileOutputStream(part, from > 0).use { out ->
+            session.api.download(id, out, from) { done -> fetched(id, done, total, progress, shown) }
+        }
+        return total
+    }
+
+    /**
+     * Member [member] of pack [packId] into [part] as a vault file of its
+     * own: its head, then its content (a range of the pack). Its size.
+     */
+    private suspend fun fetchMember(id: String, packId: String, member: Int, part: File, progress: (Long, Long) -> Unit): Long {
+        val pack = index.pack(packId)?.directory ?: throw IOException("pack not known: refresh the vault")
+        if (member !in 0 until pack.size) throw IOException("no such member")
+        val head = headBytes(id) ?: throw IOException("cannot read the pack")
+        val headLength = pack.members[member].headLength
+        if (head.size != headLength) throw IOException("pack head length")
+        val total = pack.memberLength(member)
+        val have = if (part.isFile) part.length() else 0L
+        val from = if (have in headLength.toLong() until total) have else 0L
+        val shown = Shown()
+        FileOutputStream(part, from > 0).use { out ->
+            if (from == 0L) out.write(head)
+            val start = pack.contentStart(member)
+            val offset = start - headLength
+            val already = maxOf(from, headLength.toLong())
+            session.api.download(packId, out, start + (already - headLength), start + pack.contentLength(member)) { done ->
+                fetched(id, done - offset, total, progress, shown)
+            }
+        }
+        return total
+    }
+
+    /** Progress of a fetch: to the caller every time, to the screens at most every [PROGRESS_MS] (a list redraws for each). */
+    private fun fetched(id: String, done: Long, total: Long, progress: (Long, Long) -> Unit, shown: Shown) {
+        progress(done, total)
+        val now = System.currentTimeMillis()
+        if (now - shown.at >= PROGRESS_MS || done >= total) {
+            shown.at = now
+            _fetching.update { it + (id to (done to total)) }
+        }
+    }
+
+    private class Shown {
+        var at = 0L
+    }
 
     /** Reads a file of the vault (fetching it first). Close it after use. */
     suspend fun reader(id: String, progress: (Long, Long) -> Unit = { _, _ -> }): VaultReader {
@@ -182,6 +297,27 @@ class VaultCache @Inject constructor(
         heads.remove(id)
     }
 
+    /** One [Mutex] per key while anyone uses it. */
+    private class Locks {
+        private val held = HashMap<String, Pair<Mutex, Int>>()
+
+        suspend fun <T> with(key: String, block: suspend () -> T): T {
+            val mutex = synchronized(held) {
+                val (m, users) = held[key] ?: (Mutex() to 0)
+                held[key] = m to users + 1
+                m
+            }
+            try {
+                return mutex.withLock { block() }
+            } finally {
+                synchronized(held) {
+                    val (m, users) = held[key]!!
+                    if (users <= 1) held.remove(key) else held[key] = m to users - 1
+                }
+            }
+        }
+    }
+
     fun clear() {
         filesDir.listFiles().orEmpty().forEach { it.delete() }
         headsDir.listFiles().orEmpty().forEach { it.delete() }
@@ -192,5 +328,10 @@ class VaultCache @Inject constructor(
         const val DEFAULT_LIMIT = 1024L * 1024 * 1024
         private const val KEY_LIMIT = "limit"
         private const val HEAD_MEMORY = 600
+        /** Heads of a pack up to this much come in one read; a larger pack is read member by member. */
+        private const val HEADS_READ_MAX = 8L * 1024 * 1024
+        private const val PROGRESS_MS = 100L
+        /** Heads (small pictures) kept on disk at most. */
+        private const val HEADS_LIMIT = 256L * 1024 * 1024
     }
 }

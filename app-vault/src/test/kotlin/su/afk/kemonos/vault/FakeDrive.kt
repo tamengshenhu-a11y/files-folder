@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -51,6 +52,7 @@ class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits
     }
 
     val files = ConcurrentHashMap<String, Stored>()
+    val trashed = ConcurrentHashMap<String, Stored>()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val nextId = AtomicInteger(0)
 
@@ -102,6 +104,7 @@ class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits
 
     /** What a request costs (Drive's quota units) and whether it writes. */
     private fun costOf(method: String, path: String, query: String): Pair<Int, Boolean> = when {
+        method == "PATCH" -> 50 to true
         path.startsWith("/upload/session/") -> 50 to false
         path == "/upload/drive/v3/files" -> 50 to true
         "alt=media" in query -> 200 to false
@@ -176,6 +179,23 @@ class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits
                 exchange.sendResponseHeaders(if (range != null) 206 else 200, bytes.size.toLong())
                 exchange.responseBody.use { it.write(bytes) }
                 exchange.close()
+            }
+            path.startsWith("/drive/v3/files/") && exchange.requestMethod == "PATCH" -> {
+                hit("patch")
+                val id = path.removePrefix("/drive/v3/files/")
+                val stored = files[id] ?: return reply(exchange, 404, """{"error":{"code":404,"errors":[{"reason":"notFound"}]}}""")
+                val change = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject
+                if (change["trashed"]?.jsonPrimitive?.content == "true") {
+                    files.remove(id)
+                    trashed[id] = stored
+                    return reply(exchange, 200, """{"id":"$id"}""")
+                }
+                val props = (stored.meta["appProperties"] as? JsonObject).orEmpty().toMutableMap()
+                (change["appProperties"] as? JsonObject)?.forEach { (k, v) -> if (v is JsonNull) props.remove(k) else props[k] = v }
+                val meta = JsonObject(stored.meta + ("appProperties" to JsonObject(props)))
+                val next = Stored(id, meta, stored.content)
+                files[id] = next
+                reply(exchange, 200, entry(next))
             }
             path == "/drive/v3/files/generateIds" -> {
                 hit("generateIds")
