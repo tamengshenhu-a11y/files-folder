@@ -16,19 +16,24 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import su.afk.kemonos.pawchive.PawSite
 import su.afk.kemonos.vault.extract.Unpacker
 import su.afk.kemonos.vault.ui.formatSize
@@ -177,6 +182,15 @@ class VaultImporter @Inject constructor(
     private val _last = MutableStateFlow(readLast())
     val last: StateFlow<ImportFolder?> = _last.asStateFlow()
 
+    /** One import at a time, whoever runs it (the transfer job or the worker). */
+    private val importLock = Mutex()
+    /** The import running now, to stop it when the person asks. */
+    @Volatile private var activeRun: Job? = null
+    /** The person asked to stop: the request is dropped, not resumed. */
+    @Volatile private var cancelRequested = false
+    /** Goes up with each request, for the transfer job to see it ([serve]). */
+    private val requests = MutableStateFlow(0)
+
     /**
      * Keeps the right to read (and delete in) [uri] across restarts, so an
      * import goes on in the background and can be resumed. The folder picked
@@ -226,7 +240,12 @@ class VaultImporter @Inject constructor(
         )
     }
 
-    /** Starts (or goes on with) taking [uri] in, in a foreground worker. */
+    /**
+     * Starts (or goes on with) taking [uri] in: in the transfer job on
+     * Android 14 and later (no daily time limit), else in a foreground
+     * worker. The request is kept until the import ends, so one Android
+     * stopped goes on when it runs again.
+     */
     fun start(uri: Uri, name: String, includeFolder: Boolean, deleteAfter: Boolean) {
         val folder = ImportFolder(uri.toString(), name, includeFolder, deleteAfter)
         prefs.edit()
@@ -234,18 +253,118 @@ class VaultImporter @Inject constructor(
             .putString(KEY_NAME, folder.name)
             .putBoolean(KEY_INCLUDE, includeFolder)
             .putBoolean(KEY_DELETE, deleteAfter)
-            .apply()
+            .putBoolean(KEY_PENDING, true)
+            .commit()
+        cancelRequested = false
         _last.value = folder
-        _progress.value = ImportProgress(running = true, stage = ImportStage.SCANNING, folderName = name)
+        if (!importLock.isLocked) _progress.value = ImportProgress(running = true, stage = ImportStage.SCANNING, folderName = name)
+        requests.update { it + 1 }
+        if (TransferJobs.offer(context, 0, force = true)) {
+            /** Wakes a job that waits for files, so it sees the request at once. */
+            uploader.kick()
+            return
+        }
+        startWorker()
+    }
+
+    private fun startWorker() {
         val request = OneTimeWorkRequestBuilder<VaultImportWorker>()
-            .setInputData(workDataOf(KEY_URI to folder.uri, KEY_INCLUDE to includeFolder, KEY_DELETE to deleteAfter))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }
 
     fun cancel() {
+        cancelRequested = true
+        prefs.edit().putBoolean(KEY_PENDING, false).commit()
+        val running = activeRun
+        running?.cancel()
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        if (running == null && _progress.value.running) {
+            _progress.value = _progress.value.copy(running = false, stage = ImportStage.DONE, current = null, message = "取り込みを中止しました。")
+        }
+    }
+
+    /** An import is asked for and not finished: the folder and choices it runs with. */
+    private fun pendingRequest(): ImportFolder? =
+        if (prefs.getBoolean(KEY_PENDING, false)) readLast() else null
+
+    /** An import runs or waits to run: the transfer job stays for it. */
+    internal fun busy(): Boolean = importLock.isLocked || pendingRequest() != null
+
+    /**
+     * Runs the requested import, if one waits and none runs; false when
+     * there was nothing to run here.
+     */
+    internal suspend fun runPending(onProgress: suspend (ImportProgress) -> Unit): Boolean {
+        val request = pendingRequest() ?: return false
+        if (!importLock.tryLock()) return false
+        try {
+            coroutineScope {
+                activeRun = coroutineContext[Job]
+                run(Uri.parse(request.uri), request.includeFolder, request.deleteAfter, onProgress)
+            }
+        } catch (cancelled: CancellationException) {
+            /** Only the import was stopped (the person asked): the caller (the transfer job) goes on. */
+            currentCoroutineContext().ensureActive()
+        } finally {
+            activeRun = null
+            importLock.unlock()
+        }
+        return true
+    }
+
+    /**
+     * The check every 15 minutes: an import asked for that nobody runs (a
+     * transfer job that never started) runs in a worker.
+     */
+    internal fun check() {
+        if (!TransferJobs.active && !importLock.isLocked && pendingRequest() != null) startWorker()
+    }
+
+    /**
+     * A worker enqueued by 0.1.7 and earlier carries its folder in its input
+     * and knew no kept request: one for the folder picked last is adopted, so
+     * an import running when the app was updated goes on.
+     */
+    internal fun adoptEarlier(uri: String?) {
+        if (uri != null && !prefs.contains(KEY_PENDING) && readLast()?.uri == uri) {
+            prefs.edit().putBoolean(KEY_PENDING, true).commit()
+        }
+    }
+
+    /**
+     * In the transfer job: runs each import requested while it lives, and
+     * one left by a worker Android stopped (looked for every few seconds).
+     */
+    internal suspend fun serve() {
+        while (true) {
+            val seen = requests.value
+            runPending { }
+            withTimeoutOrNull(SERVE_LOOK_MS) { requests.first { it != seen } }
+        }
+    }
+
+    /** The person stopped the transfer job from the task manager: the import is not resumed by itself. */
+    internal fun stoppedByPerson() {
+        if (pendingRequest() != null) {
+            cancelRequested = true
+            prefs.edit().putBoolean(KEY_PENDING, false).commit()
+        }
+    }
+
+    /**
+     * The transfer job ended. An import asked for at its very end (after
+     * its last look) runs in a worker; one Android stopped waits for the job
+     * to run again, and one the person stopped stays stopped.
+     */
+    internal fun jobEnded(stoppedByPerson: Boolean) {
+        if (!stoppedByPerson && !importLock.isLocked && pendingRequest() != null && !TransferJobs.offer(context, 0)) startWorker()
+    }
+
+    /** The request is done with (finished, stopped for a reason, or cancelled): not resumed by itself. */
+    private fun requestDone() {
+        prefs.edit().putBoolean(KEY_PENDING, false).apply()
     }
 
     fun dismissMessage() {
@@ -253,7 +372,7 @@ class VaultImporter @Inject constructor(
     }
 
     /** Run by [VaultImportWorker]. */
-    internal suspend fun run(uri: Uri, includeFolder: Boolean, deleteAfter: Boolean, onProgress: suspend (ImportProgress) -> Unit) {
+    private suspend fun run(uri: Uri, includeFolder: Boolean, deleteAfter: Boolean, onProgress: suspend (ImportProgress) -> Unit) {
         withContext(Dispatchers.IO) {
             tempDir.deleteRecursively()
             tempDir.mkdirs()
@@ -305,6 +424,7 @@ class VaultImporter @Inject constructor(
                 var lowest = Long.MAX_VALUE
                 var lastChange = System.currentTimeMillis()
                 var kicked = false
+                var lastKick = 0L
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val waiting = withContext(Dispatchers.IO) { outbox.waiting().second }
@@ -314,12 +434,16 @@ class VaultImporter @Inject constructor(
                     val roomInOutbox = waiting == 0L || waiting + need <= OUTBOX_LIMIT
                     if (roomOnPhone && roomInOutbox) return
                     if (waiting == 0L) throw ImportStop("端末の空き容量が足りません（${formatSize(need)} のファイルに、それと少しの空きが要ります）。")
-                    if (!kicked) {
+                    val now = System.currentTimeMillis()
+                    /** Again every half minute: a request Android dropped is asked for anew ([VaultUploader.kick]). */
+                    if (now - lastKick > KICK_EVERY_MS) {
                         uploader.kick()
+                        lastKick = now
+                    }
+                    if (!kicked) {
                         kicked = true
                         show(state.copy(stage = ImportStage.WAITING))
                     }
-                    val now = System.currentTimeMillis()
                     if (waiting < lowest) {
                         lowest = waiting
                         lastChange = now
@@ -397,6 +521,7 @@ class VaultImporter @Inject constructor(
                 uploader.kick()
                 var lowest = Long.MAX_VALUE
                 var lastChange = System.currentTimeMillis()
+                var lastKick = lastChange
                 while (waitingDelete.isNotEmpty()) {
                     currentCoroutineContext().ensureActive()
                     confirm()
@@ -406,6 +531,10 @@ class VaultImporter @Inject constructor(
                     if (waiting < lowest) {
                         lowest = waiting
                         lastChange = now
+                    }
+                    if (waiting > 0 && now - lastKick > KICK_EVERY_MS) {
+                        uploader.kick()
+                        lastKick = now
                     }
                     if (waiting == 0L && !uploader.progress.value.running) {
                         /** Everything went up: what is left could not be matched for sure, and stays. */
@@ -422,6 +551,7 @@ class VaultImporter @Inject constructor(
             }
             val left = waitingDelete.size
             withContext(Dispatchers.IO) { pruneEmptied(uri, emptied, folders) }
+            requestDone()
             show(
                 state.copy(
                     running = false,
@@ -437,12 +567,19 @@ class VaultImporter @Inject constructor(
                 running = false,
                 stage = ImportStage.DONE,
                 current = null,
-                message = "取り込みを中止しました。送信待ちに入った ${state.copied} 件はそのまま送られます。「続きから取り込む」で残りを取り込めます。",
+                message = if (cancelRequested || !prefs.getBoolean(KEY_PENDING, false)) {
+                    "取り込みを中止しました。送信待ちに入った ${state.copied} 件はそのまま送られます。「続きから取り込む」で残りを取り込めます。"
+                } else {
+                    /** Android stopped it: it goes on by itself when it runs again. */
+                    "取り込みが Android に一時停止されました。再開されると続きから取り込みます（「続きから取り込む」でもすぐ再開できます）。"
+                },
             )
             throw cancelled
         } catch (stop: ImportStop) {
+            requestDone()
             show(state.copy(running = false, stage = ImportStage.DONE, current = null, message = stop.message + RESUME_NOTE))
         } catch (denied: SecurityException) {
+            requestDone()
             show(
                 state.copy(
                     running = false,
@@ -452,6 +589,7 @@ class VaultImporter @Inject constructor(
                 ),
             )
         } catch (error: Exception) {
+            requestDone()
             show(
                 state.copy(
                     running = false,
@@ -589,14 +727,20 @@ class VaultImporter @Inject constructor(
         internal const val KEY_NAME = "name"
         internal const val KEY_INCLUDE = "include_folder"
         internal const val KEY_DELETE = "delete_after"
+        /** An import asked for and not finished (kept across restarts of the app). */
+        private const val KEY_PENDING = "pending"
 
         /** Copies wait while the outbox holds this much. */
         private const val OUTBOX_LIMIT = 512L * 1024 * 1024
         /** Room left free on the phone besides what a file needs. */
         private const val DISK_MARGIN = 256L * 1024 * 1024
-        /** The upload made no room for this long: stop and say why. */
-        private const val STALL_MS = 15 * 60_000L
+        /** The upload made no room for this long: stop and say why (longer than the upload's longest wait after a cut). */
+        private const val STALL_MS = 30 * 60_000L
         private const val POLL_MS = 3_000L
+        /** While waiting for the upload: asked for again this often. */
+        private const val KICK_EVERY_MS = 30_000L
+        /** The transfer job looks for an import nobody runs this often. */
+        private const val SERVE_LOOK_MS = 15_000L
         private const val CONFIRM_EVERY = 20
         private const val MAX_DEPTH = 64
         private const val RESUME_NOTE = "\n「続きから取り込む」を押すと、残りから再開します（取り込み済みのものは飛ばします）。"
@@ -629,14 +773,12 @@ class VaultImportWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val uri = inputData.getString(VaultImporter.KEY_URI) ?: return Result.failure()
+        importer.adoptEarlier(inputData.getString(VaultImporter.KEY_URI))
+        /** The transfer job runs it (or ran it already): nothing to do here. */
+        if (TransferJobs.active || !importer.busy()) return Result.success()
         runCatching { setForeground(info(ImportProgress(running = true))) }
         var lastShown = 0L
-        importer.run(
-            uri = Uri.parse(uri),
-            includeFolder = inputData.getBoolean(VaultImporter.KEY_INCLUDE, false),
-            deleteAfter = inputData.getBoolean(VaultImporter.KEY_DELETE, false),
-        ) { progress ->
+        importer.runPending { progress ->
             val now = System.currentTimeMillis()
             if (now - lastShown > 1_000) {
                 lastShown = now

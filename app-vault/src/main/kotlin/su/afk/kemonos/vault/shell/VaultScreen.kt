@@ -195,7 +195,7 @@ class VaultViewModel @Inject constructor(
         viewModelScope.launch { index.refresh() }
     }
 
-    fun uploadNow() = uploader.kick()
+    fun uploadNow() = uploader.sendNow()
 
     fun setCacheLimit(bytes: Long) {
         cache.limitBytes = bytes
@@ -475,7 +475,9 @@ private fun ReadyVault(
         (if (upload.active > 0) "\n送信中: ${upload.active} 件を同時に・${formatSize(upload.speed)}/秒" else "") +
         (if (upload.slowed) "（Google ドライブが混み合っているためペースを落としています）" else "") +
         "\n24 時間の送信量: ${su.afk.kemonos.vault.ui.formatDecimalGb(upload.dayBytes)} / ${su.afk.kemonos.vault.ui.formatDecimalGb(upload.dayCap)}（Google ドライブの上限 750 GB/日 の内側）" +
-        (upload.problem?.let { "\n状態: $it" } ?: "")) {
+        (upload.problem?.let { "\n状態: $it" } ?: "") +
+        (upload.notice?.let { "\nお知らせ: $it" } ?: "") +
+        (if (!upload.running && upload.waitingFiles > 0) upload.lastEnd?.let { "\n最後の送信処理: $it" } ?: "" else "")) {
         Button(onClick = vm::uploadNow) { Text("今すぐ送信") }
         OutlinedButton(onClick = vm::refresh, enabled = !syncing) { Text(if (syncing) "読み直し中…" else "ドライブから読み直す") }
     }

@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!--
+        Android 14+: sending and imports started with the app on the screen run
+        as a user-initiated data transfer job, which has no daily time limit
+        (a data sync foreground service has 6 hours a day from Android 15).
+    -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <!-- Wi-Fi lock while uploading: keeps Wi-Fi out of power saving with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Wallpaper menu: timed changes at the minute, and again after a restart. -->
@@ -103,6 +109,12 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge"
             tools:replace="android:foregroundServiceType" />
+
+        <!-- The user-initiated data transfer job (Android 14+). -->
+        <service
+            android:name="su.afk.kemonos.vault.store.TransferJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- WorkManager starts from VaultApp (Configuration.Provider) so workers get Hilt. -->
         <provider

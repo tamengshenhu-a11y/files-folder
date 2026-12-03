@@ -20,8 +20,10 @@ import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import su.afk.kemonos.pawchive.drive.DriveToken
 import su.afk.kemonos.pawchive.drive.DriveTokenSource
 import java.security.MessageDigest
@@ -115,10 +117,15 @@ class GoogleDriveTokens @Inject constructor(
     suspend fun authorize(email: String, scope: String = DRIVE_READONLY): DriveAuthorization {
         if (!playServicesReady()) return DriveAuthorization.Failed(DriveAuthProblem.NO_PLAY_SERVICES, "Google Play services")
         return try {
-            val result = Identity.getAuthorizationClient(context).authorize(request(email, scope)).await()
+            /** Play services answers in a moment; one that never answers must not hold every request to Drive. */
+            val result = withTimeoutOrNull(AUTH_TIMEOUT_MS) {
+                Identity.getAuthorizationClient(context).authorize(request(email, scope)).await()
+            } ?: return DriveAuthorization.Failed(DriveAuthProblem.OTHER, "Google Play services did not answer")
             interpret(result)
         } catch (error: ApiException) {
             failure(error)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             DriveAuthorization.Failed(DriveAuthProblem.OTHER, error.javaClass.simpleName + ": " + error.message.orEmpty())
         }
@@ -133,7 +140,11 @@ class GoogleDriveTokens @Inject constructor(
     suspend fun legacy(email: String, scope: String): LegacyAuthorization = withContext(Dispatchers.IO) {
         if (!playServicesReady()) return@withContext LegacyAuthorization.Failed(DriveAuthProblem.NO_PLAY_SERVICES, "Google Play services")
         try {
-            LegacyAuthorization.Granted(GoogleAuthUtil.getToken(context, Account(email, GOOGLE_ACCOUNT_TYPE), "oauth2:$scope"))
+            /** Blocks until Play services answers: stopped (interrupted) when it takes too long. */
+            val token = withTimeoutOrNull(AUTH_TIMEOUT_MS) {
+                runInterruptible { GoogleAuthUtil.getToken(context, Account(email, GOOGLE_ACCOUNT_TYPE), "oauth2:$scope") }
+            } ?: return@withContext LegacyAuthorization.Failed(DriveAuthProblem.OTHER, "Google Play services did not answer")
+            LegacyAuthorization.Granted(token)
         } catch (error: UserRecoverableAuthException) {
             val intent = error.intent
             if (intent != null) LegacyAuthorization.NeedsScreen(intent)
@@ -146,6 +157,8 @@ class GoogleDriveTokens @Inject constructor(
                 else -> DriveAuthProblem.OTHER
             }
             LegacyAuthorization.Failed(problem, detail)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             LegacyAuthorization.Failed(DriveAuthProblem.OTHER, error.javaClass.simpleName + ": " + error.message.orEmpty())
         }
@@ -212,6 +225,8 @@ class GoogleDriveTokens @Inject constructor(
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         private const val NO_SUCH_ACCOUNT = "matching credential"
         private const val NO_SUCH_ACCOUNT_LEGACY = "BadUsername"
+        /** Longest wait for Play services to give a token. */
+        private const val AUTH_TIMEOUT_MS = 45_000L
 
         /** GoogleAuthUtil's words for an app Google does not know under this package and key. */
         private val UNREGISTERED = listOf("UNREGISTERED_ON_API_CONSOLE", "INVALID_AUDIENCE", "INVALID_CLIENT_ID")

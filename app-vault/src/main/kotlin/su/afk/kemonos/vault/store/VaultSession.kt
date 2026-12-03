@@ -116,9 +116,24 @@ class VaultSession @Inject constructor(
             val email = account ?: throw DriveAuthException("no account")
             fresh(email)?.let { return it }
             return tokenLock.withLock {
-                fresh(email) ?: ask(email).also { kept = KeptToken(email, it, System.currentTimeMillis()) }
+                fresh(email) ?: run {
+                    /** Asked a moment ago without an answer: the others waiting here do not each wait as long again. */
+                    val failed = lastFailure
+                    if (failed != null && System.currentTimeMillis() - failed.first < FAILURE_KEEP_MS) throw java.io.IOException(failed.second)
+                    try {
+                        ask(email).also {
+                            kept = KeptToken(email, it, System.currentTimeMillis())
+                            lastFailure = null
+                        }
+                    } catch (error: java.io.IOException) {
+                        if (error !is DriveAuthException) lastFailure = System.currentTimeMillis() to (error.message ?: "token")
+                        throw error
+                    }
+                }
             }
         }
+
+        @Volatile private var lastFailure: Pair<Long, String>? = null
 
         private fun fresh(email: String): String? =
             kept?.takeIf { it.email == email && System.currentTimeMillis() - it.at < TOKEN_KEEP_MS }?.token
@@ -153,6 +168,15 @@ class VaultSession @Inject constructor(
                     }
                     is LegacyAuthorization.Failed -> {
                         val problem = if (legacy.problem == DriveAuthProblem.OTHER) result.problem else legacy.problem
+                        /**
+                         * No answer, no network, Play services busy: not something
+                         * the person has to fix, so the request is tried again
+                         * like a lost connection (before, the sending stopped
+                         * until the next kick).
+                         */
+                        if (problem == DriveAuthProblem.OTHER) {
+                            throw java.io.IOException("Google の認証が一時的に使えません: ${result.detail} / ${legacy.detail}")
+                        }
                         throw DriveAuthException(
                             (if (problem == DriveAuthProblem.NOT_REGISTERED || problem == DriveAuthProblem.NO_PLAY_SERVICES) REGISTRATION else "") +
                                 problem.name + ": " + result.detail + " / " + legacy.detail,
@@ -395,6 +419,8 @@ class VaultSession @Inject constructor(
         const val ROOT_NAME = "Pfile vault"
         /** Less than a token's hour, so one is not used just as it runs out. */
         private const val TOKEN_KEEP_MS = 45 * 60_000L
+        /** A token that could not be had is not asked for again before this. */
+        private const val FAILURE_KEEP_MS = 30_000L
         const val KEY_FILE_NAME = "vault.key"
 
         const val PROP_ROOT = "pvroot"

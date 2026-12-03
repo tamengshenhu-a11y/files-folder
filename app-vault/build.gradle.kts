@@ -54,8 +54,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
 
-        versionName = "0.1.7"
-        versionCode = 8
+        versionName = "0.1.8"
+        versionCode = 9
     }
 
     signingConfigs {

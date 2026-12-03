@@ -2,6 +2,7 @@ package su.afk.kemonos.vault.store
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
@@ -12,19 +13,26 @@ import androidx.core.content.getSystemService
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -40,6 +48,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import su.afk.kemonos.vault.crypto.PackPlan
 import su.afk.kemonos.vault.crypto.Primitives
 import su.afk.kemonos.vault.crypto.SealedPlan
@@ -100,6 +109,10 @@ data class UploadProgress(
     val resumeAt: Long? = null,
     /** Drive said "too fast" and the pace is lower for now. */
     val slowed: Boolean = false,
+    /** Something Android did to the sending (a time limit, a stop), and how it goes on. */
+    val notice: String? = null,
+    /** When the last pass ended, and how: for the person when nothing seems to move. */
+    val lastEnd: String? = null,
 )
 
 /**
@@ -135,6 +148,16 @@ data class UploadProgress(
  *
  * Uploads are resumable: a large file cut off by a lost connection or a
  * restart continues from what Drive received, with the same bytes.
+ *
+ * Nothing waits for good: on Android 14 and later the sending runs as a
+ * user-initiated transfer job when the app is on the screen
+ * ([TransferJobs], no daily time limit); otherwise in a foreground worker,
+ * which Android 15 and later stop after 6 hours a day (the app says so and
+ * goes on when it is opened). A request to send is never lost ([kick]), a
+ * cut-off pass goes on after a few minutes (never hours), a file that gets no
+ * answer for 10 minutes is tried again later instead of holding the rest,
+ * and a check every 15 minutes starts the sending when files wait and
+ * nothing sends ([VaultUploadCheckWorker]).
  */
 @Singleton
 class VaultUploader @Inject constructor(
@@ -202,10 +225,27 @@ class VaultUploader @Inject constructor(
 
     /** Something arrived: look at the outbox again. */
     private val pending = AtomicBoolean(false)
-    /** A worker is enqueued and has not started yet. */
-    private val queued = AtomicBoolean(false)
+    /** Whether a kick asks for a worker: never lost for good ([KickGate]). */
+    private val gate = KickGate(KICK_STALE_MS)
+    /** Workers inside [VaultUploadWorker.doWork] now. */
+    private val workers = AtomicInteger(0)
+    /** The transfer job waits for the pass: a worker's pass starts nothing new and ends. */
+    @Volatile private var handover = false
     /** Wakes a running pass when files arrive, so they join at once. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    /** The person asked to send now: ends a wait after a cut-off pass. */
+    private val nudge = Channel<Unit>(Channel.CONFLATED)
+    /** Passes in a row cut off (network, Drive busy): each waits longer ([SendTiming.soon]). */
+    private val soonStreak = AtomicInteger(0)
+    /** Files Drive cannot take (too large, folder full): not tried again until the person asks. */
+    private val refused = ConcurrentHashMap.newKeySet<String>()
+    /** Encrypted bytes sent since the app started (for Android's view of the transfer job). */
+    private val sentTotal = AtomicLong(0)
+    @Volatile private var notice: String? = null
+    @Volatile private var lastEnd: String? = null
+    /** The last pass stopped for something only the person can do (sign in, open the vault): no pass by itself until then. */
+    @Volatile private var needsPerson = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Files going up now, by path. */
     private val active = ConcurrentHashMap<String, Going>()
@@ -236,16 +276,73 @@ class VaultUploader @Inject constructor(
         session.onKeyChanged { if (session.key() != null) kick() }
     }
 
-    /** Asks for a pass soon, in a foreground worker that waits for the network. */
-    fun kick() {
+    /**
+     * Asks for a pass soon: a running pass takes the new files at once; else
+     * the transfer job (Android 14+, the app on the screen) or a foreground
+     * worker that waits for the network. [force]: the person asked (or the
+     * app came on the screen), so a wait after a cut-off pass ends too and a
+     * worker is asked for even if one was asked for a moment ago.
+     */
+    fun kick(force: Boolean = false) {
         pending.set(true)
         wake.trySend(Unit)
-        if (queued.getAndSet(true)) return
+        if (force) nudge.trySend(Unit)
+        if (TransferJobs.offer(context, waitingBytes.get(), force)) return
+        /**
+         * One asked for moments ago and not started yet: it will see the
+         * files. No worker runs: a new request replaces any that waits (one
+         * Android holds back, or one that never started), so it runs now.
+         * While one runs, the new one follows it.
+         */
+        val policy = when (gate.ask(System.currentTimeMillis(), force, workers.get())) {
+            KickGate.Ask.NONE -> return
+            KickGate.Ask.REPLACE -> ExistingWorkPolicy.REPLACE
+            KickGate.Ask.APPEND -> ExistingWorkPolicy.APPEND_OR_REPLACE
+        }
         val request = OneTimeWorkRequestBuilder<VaultUploadWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+    }
+
+    /** "今すぐ送信": files Drive refused before are tried again too. */
+    fun sendNow() {
+        refused.clear()
+        soonStreak.set(0)
+        kick(force = true)
+    }
+
+    /**
+     * The app came on the screen: Android allows a long transfer again (and
+     * resets the 6 hours of a foreground service), so what waits goes now.
+     */
+    fun appShown() {
+        if (notice != null) {
+            notice = null
+            _progress.value = _progress.value.copy(notice = null)
+        }
+        context.getSystemService<NotificationManager>()?.cancel(NOTIFICATION_PAUSED)
+        scope.launch {
+            refreshCounts()
+            if (waitingFiles.get() > 0 && session.key() != null && blockedAt() == null) kick(force = true)
+        }
+    }
+
+    /**
+     * The check every 15 minutes: files wait, nothing sends and no limit
+     * holds them back, so a pass is started (whatever was lost before).
+     */
+    internal suspend fun check() = withContext(Dispatchers.IO) {
+        refreshCounts()
+        if (waitingFiles.get() == 0 || session.key() == null || needsPerson) return@withContext
+        blockedAt()?.let { until ->
+            scheduleAt(until)
+            return@withContext
+        }
+        if (pass.isLocked || TransferJobs.active) return@withContext
+        if (outbox.ready().none { it.absolutePath !in refused }) return@withContext
+        kick(force = true)
     }
 
     /** Counts the outbox again (a walk through it: not for every file). */
@@ -266,32 +363,153 @@ class VaultUploader @Inject constructor(
 
         /** A limit is full: go on at [time]. */
         data class At(val time: Long) : PassEnd
+
+        /** Another runner (the transfer job or a worker) is sending: it takes the new files. */
+        data object Elsewhere : PassEnd
     }
 
-    /** Run by [VaultUploadWorker]. */
-    internal suspend fun runPasses(onProgress: suspend (UploadProgress) -> Unit): PassEnd {
-        queued.set(false)
-        return pass.withLock {
-            val wifi = wifiLock()
-            try {
-                val end = withContext(Dispatchers.IO) { engine(onProgress) }
-                outbox.pruneEmpty()
-                end
-            } finally {
-                runCatching { if (wifi?.isHeld == true) wifi.release() }
-                refreshCounts()
-                _progress.value = _progress.value.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0, dayBytes = budget.used())
+    /**
+     * Run by [VaultUploadWorker] and by the transfer job. Files that come
+     * while a pass ends go in another pass at once. [byJob]: the job waits
+     * for a worker's pass, which ends early for it ([handover]); a worker
+     * finding another pass running leaves it to that one.
+     */
+    internal suspend fun runPasses(byJob: Boolean, onProgress: suspend (UploadProgress) -> Unit): PassEnd {
+        while (true) {
+            if (!pass.tryLock()) {
+                if (!byJob) return PassEnd.Elsewhere
+                handover = true
+                wake.trySend(Unit)
+                pass.lock()
             }
+            if (byJob) handover = false
+            val end = try {
+                val wifi = wifiLock()
+                try {
+                    val end = withContext(Dispatchers.IO) { engine(onProgress) }
+                    outbox.pruneEmpty()
+                    end
+                } finally {
+                    runCatching { if (wifi?.isHeld == true) wifi.release() }
+                    refreshCounts()
+                    _progress.value = _progress.value.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0, dayBytes = budget.used())
+                }
+            } finally {
+                pass.unlock()
+            }
+            /** Files that came while it ended (after its last look) go now, not at the next kick. */
+            if (end != PassEnd.Done || (!byJob && handover) || !pending.get()) return end
         }
     }
+
+    /**
+     * After a pass: when the next one should run by itself (ms since 1970),
+     * or null when none is needed (nothing waits, or the job goes on).
+     */
+    internal suspend fun nextRunAfter(end: PassEnd, byJob: Boolean = false): Long? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val at = when (end) {
+            PassEnd.Elsewhere -> null
+            PassEnd.Soon -> now + retryDelay()
+            is PassEnd.At -> end.time
+            PassEnd.Done -> when {
+                (!byJob && TransferJobs.active) || waitingFiles.get() == 0 || needsPerson -> null
+                /** Files that failed in this pass (or wait for a download to finish): tried again in a few minutes. */
+                outbox.ready().any { it.absolutePath !in refused } -> now + FOLLOW_UP_MS
+                else -> null
+            }
+        }
+        if (at != null) noteEnd("${clock(at)} に続きを送ります")
+        at
+    }
+
+    /** The wait after a cut-off pass: 1, 2, 4, 8, then 10 minutes (never WorkManager's hours). */
+    internal fun retryDelay(): Long = SendTiming.soon(soonStreak.getAndIncrement())
+
+    /** Waits [ms], or less when the person asks to send now. */
+    internal suspend fun waitOrNudge(ms: Long) {
+        nudge.tryReceive()
+        withTimeoutOrNull(ms) { nudge.receive() }
+    }
+
+    /** Waits until files arrive (a kick) or [ms] pass. */
+    internal suspend fun awaitFiles(ms: Long) {
+        if (pending.get()) return
+        withTimeoutOrNull(ms) { wake.receive() }
+    }
+
+    /** Something waits to be looked at (a kick since the last pass looked). */
+    internal fun hasPending(): Boolean = pending.get()
+
+    /** Encrypted bytes sent since the app started. */
+    internal fun sentSinceStart(): Long = sentTotal.get()
 
     /** When a limit keeps every upload waiting: until then (ms since 1970); null when none does. */
     internal fun blockedAt(): Long? = blockedUntil.takeIf { it > System.currentTimeMillis() }
 
-    /** A worker started: the next [kick] enqueues one again. */
-    internal fun workerStarted() = queued.set(false)
+    /** A worker started: the next [kick] asks for one again. */
+    internal fun workerStarted() {
+        workers.incrementAndGet()
+        gate.started()
+    }
 
-    /** A run after a limit frees up, at [time] (the network permitting). */
+    internal fun workerEnded() {
+        workers.decrementAndGet()
+    }
+
+    /**
+     * The transfer job ended: a kick that came at its very end (after its
+     * last look) goes to a worker.
+     */
+    internal fun jobEnded() {
+        if (pending.get()) kick()
+    }
+
+    private fun noteEnd(text: String) {
+        lastEnd = "${clock(System.currentTimeMillis())} $text"
+        _progress.value = _progress.value.copy(lastEnd = lastEnd)
+    }
+
+    /**
+     * Android stopped a worker or the job ([reason]: WorkManager's or
+     * JobScheduler's stop reason, the same numbers). Kept for the screen; a
+     * stop that only the app being opened ends is told in a notification.
+     */
+    internal fun stoppedBySystem(reason: Int, byJob: Boolean) {
+        if (reason == WorkInfo.STOP_REASON_CANCELLED_BY_APP || reason == WorkInfo.STOP_REASON_NOT_STOPPED) return
+        noteEnd("Android が止めました（${stopReasonText(reason, byJob)}）")
+        val told = when (reason) {
+            WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT ->
+                "Android の制限（バックグラウンドでのデータ送信は 1 日 6 時間まで）で送信が止まりました。アプリを開くと続きを送ります" +
+                    if (TransferJobs.supported()) "（開いている間に始めた送信には、この時間制限がありません）。" else "。"
+            WorkInfo.STOP_REASON_USER -> "送信がタスク マネージャーから止められました。「今すぐ送信」で再開します。"
+            else -> null
+        } ?: return
+        notice = told
+        _progress.value = _progress.value.copy(notice = told)
+        if (reason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) showPaused(told)
+    }
+
+    /** A plain notification (no service needed): tapping it opens the app, and the sending goes on. */
+    private fun showPaused(text: String) {
+        runCatching {
+            ensureChannel(context)
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+                PendingIntent.getActivity(context, NOTIFICATION_PAUSED, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            }
+            val notification = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("送信を一時停止しています")
+                .setContentText("タップするとアプリが開き、続きを送ります")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .apply { if (open != null) setContentIntent(open) }
+                .build()
+            context.getSystemService<NotificationManager>()?.notify(NOTIFICATION_PAUSED, notification)
+        }
+    }
+
+    /** A run at [time] (the network permitting): after a limit, a cut, or for files left over. */
     internal fun scheduleAt(time: Long) {
         val wait = (time - System.currentTimeMillis()).coerceAtLeast(MIN_LATER_MS)
         val request = OneTimeWorkRequestBuilder<VaultUploadWorker>()
@@ -310,7 +528,9 @@ class VaultUploader @Inject constructor(
     private suspend fun engine(onProgress: suspend (UploadProgress) -> Unit): PassEnd = coroutineScope {
         if (session.key() == null || session.place == null) {
             problem = "保管庫が開かれていません（パスフレーズ待ち）。ファイルは端末内で待機しています。"
+            needsPerson = true
             publish(running = false)
+            noteEnd("保管庫が開かれていないため送れません")
             return@coroutineScope PassEnd.Done
         }
         val blocked = blockedUntil
@@ -321,6 +541,7 @@ class VaultUploader @Inject constructor(
             return@coroutineScope PassEnd.At(blocked)
         }
         blockedMessage = null
+        needsPerson = false
         pending.set(false)
         wake.tryReceive()
         problem = null
@@ -336,15 +557,21 @@ class VaultUploader @Inject constructor(
 
         fun scan(): ArrayDeque<File> {
             refreshCounts()
-            return ArrayDeque(outbox.ready().filter { it.absolutePath !in inFlight && it.absolutePath !in failed })
+            return ArrayDeque(
+                outbox.ready().filter { it.absolutePath !in inFlight && it.absolutePath !in failed && it.absolutePath !in refused },
+            )
         }
 
         var queue = scan()
         var lastScan = System.currentTimeMillis()
         if (queue.isEmpty()) {
             publish(running = false)
+            noteEnd(if (waitingFiles.get() == 0) "送信待ちはありません" else "送れるファイルはありません（ダウンロード・展開の途中か、送れないファイル）")
             return@coroutineScope PassEnd.Done
         }
+
+        /** Files (or packs) going up, each watched: one with no answer for [UNIT_STALL_MS] stops and goes again later. */
+        val watches = ConcurrentHashMap<Job, Watch>()
 
         val ticker = launch {
             val samples = ArrayDeque<Pair<Long, Long>>()
@@ -354,6 +581,13 @@ class VaultUploader @Inject constructor(
                 while (samples.size > SPEED_SAMPLES) samples.removeFirst()
                 val (t0, b0) = samples.first()
                 val speed = if (now > t0) (sentBytes.get() - b0) * 1000 / (now - t0) else 0
+                watches.forEach { (job, watch) ->
+                    if (!watch.stalled && now - watch.at > UNIT_STALL_MS) {
+                        watch.stalled = true
+                        problem = "${watch.label}: 応答がないため、あとで送り直します"
+                        job.cancel()
+                    }
+                }
                 onProgress(publish(running = true, speed = speed))
                 delay(TICK_MS)
             }
@@ -364,7 +598,7 @@ class VaultUploader @Inject constructor(
         var runningSmall = 0
         try {
             while (true) {
-                if (stop.get() == null) {
+                if (stop.get() == null && !handover) {
                     var at = 0
                     while (at < queue.size && running < PARALLEL) {
                         val file = queue[at]
@@ -385,22 +619,34 @@ class VaultUploader @Inject constructor(
                         val lane = if (big) Lane.BIG else Lane.SMALL
                         running++
                         if (big) runningBig++ else runningSmall++
-                        launch {
+                        val label = if (group.size == 1) file.name else "${file.name} ほか ${group.size - 1} 件"
+                        val watch = Watch(label)
+                        val unit = launch(start = CoroutineStart.LAZY) {
                             try {
                                 if (group.size == 1) {
-                                    if (!runOne(file, stop)) failed += file.absolutePath
+                                    when (runOne(file, stop, watch)) {
+                                        Outcome.UP -> Unit
+                                        Outcome.FAILED -> failed += file.absolutePath
+                                        Outcome.REFUSED -> refused += file.absolutePath
+                                    }
                                 } else {
-                                    failed += runPack(group, stop)
+                                    val (left, outcome) = runPack(group, stop, watch)
+                                    if (outcome == Outcome.REFUSED) refused += left else failed += left
                                 }
                             } finally {
+                                /** No answer for too long: what did not go up waits for the next pass. */
+                                if (watch.stalled) group.forEach { if (it.isFile) failed += it.absolutePath }
                                 group.forEach { inFlight.remove(it.absolutePath) }
                                 finished.trySend(lane)
                             }
                         }
+                        watches[unit] = watch
+                        unit.invokeOnCompletion { watches.remove(unit) }
+                        unit.start()
                     }
                 }
                 if (running == 0) {
-                    if (stop.get() != null) break
+                    if (stop.get() != null || handover) break
                     if (queue.isEmpty()) {
                         if (!pending.getAndSet(false)) break
                         queue = scan()
@@ -417,7 +663,7 @@ class VaultUploader @Inject constructor(
                     wake.onReceive { }
                 }
                 /** New files (a download finished): into the queue, at most every few seconds. */
-                if (pending.get() && stop.get() == null && (queue.isEmpty() || System.currentTimeMillis() - lastScan > RESCAN_MS)) {
+                if (pending.get() && stop.get() == null && !handover && (queue.isEmpty() || System.currentTimeMillis() - lastScan > RESCAN_MS)) {
                     pending.set(false)
                     queue = scan()
                     lastScan = System.currentTimeMillis()
@@ -433,13 +679,36 @@ class VaultUploader @Inject constructor(
         val stopped = stop.get()
         if (stopped != null) problem = stopped.message
         if (stopped?.until != null) block(stopped.until, stopped.message)
+        needsPerson = stopped != null && !stopped.retry
         publish(running = false)
+        when {
+            stopped == null -> noteEnd(
+                when {
+                    handover -> "送信をジョブへ引き継ぎました"
+                    failed.isEmpty() && refused.isEmpty() -> "送信待ちを送り終えました"
+                    else -> "送信を終えました（送れなかったもの ${failed.size + refused.size} 件）"
+                },
+            )
+            else -> noteEnd("止まりました: ${stopped.message}")
+        }
         when {
             stopped == null || !stopped.retry -> PassEnd.Done
             stopped.until != null -> PassEnd.At(stopped.until)
             else -> PassEnd.Soon
         }
     }
+
+    /** One file (or pack) going up: when it last moved, so one that hangs is stopped. */
+    private class Watch(val label: String) {
+        @Volatile var at = System.currentTimeMillis()
+        @Volatile var stalled = false
+        fun touch() {
+            at = System.currentTimeMillis()
+        }
+    }
+
+    /** How one file (or pack) went. */
+    private enum class Outcome { UP, FAILED, REFUSED }
 
     private fun publish(running: Boolean, speed: Long = 0): UploadProgress {
         val going = active.values.toList()
@@ -459,6 +728,8 @@ class VaultUploader @Inject constructor(
             dayCap = budget.cap,
             resumeAt = blockedUntil.takeIf { it > System.currentTimeMillis() },
             slowed = session.api.limits.speed() < 1.0,
+            notice = notice,
+            lastEnd = lastEnd,
         )
         _progress.value = next
         return next
@@ -490,22 +761,21 @@ class VaultUploader @Inject constructor(
         return taken
     }
 
-    /** false when [file] did not go up. */
-    private suspend fun runOne(file: File, stop: AtomicReference<Stop?>): Boolean =
-        guarded(file.name, stop) { uploadOne(file) }
+    private suspend fun runOne(file: File, stop: AtomicReference<Stop?>, watch: Watch): Outcome =
+        guarded(watch.label, stop) { uploadOne(file, watch) }
 
-    /** Paths of [files] that did not go up. */
-    private suspend fun runPack(files: List<File>, stop: AtomicReference<Stop?>): List<String> {
+    /** Paths of [files] that did not go up, and why. */
+    private suspend fun runPack(files: List<File>, stop: AtomicReference<Stop?>, watch: Watch): Pair<List<String>, Outcome> {
         val left = files.map { it.absolutePath }.toMutableSet()
-        guarded("${files.first().name} ほか ${files.size - 1} 件", stop) { uploadPack(files) { left -= it.absolutePath } }
-        return left.filter { File(it).isFile }
+        val outcome = guarded(watch.label, stop) { uploadPack(files, watch) { left -= it.absolutePath } }
+        return left.filter { File(it).isFile } to outcome
     }
 
-    /** Runs [block]; false when it failed, with the reason in [problem] or [stop]. */
-    private suspend fun guarded(label: String, stop: AtomicReference<Stop?>, block: suspend () -> Unit): Boolean {
+    /** Runs [block]; how it went, with the reason of a failure in [problem] or [stop]. */
+    private suspend fun guarded(label: String, stop: AtomicReference<Stop?>, block: suspend () -> Unit): Outcome {
         try {
             block()
-            return true
+            return Outcome.UP
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (auth: DriveAuthException) {
@@ -514,6 +784,7 @@ class VaultUploader @Inject constructor(
             stop.compareAndSet(null, Stop(retry = true, message = waitMessage(limit.kind, limit.until), until = limit.until))
         } catch (refused: DriveRefusal) {
             problem = "$label: ${refusalMessage(refused)}"
+            return Outcome.REFUSED
         } catch (http: DriveHttpException) {
             val now = System.currentTimeMillis()
             when {
@@ -534,14 +805,17 @@ class VaultUploader @Inject constructor(
                     val until = now + (BUSY_WAIT_MS shl busyStreak.getAndIncrement().coerceAtMost(3))
                     stop.compareAndSet(null, Stop(retry = true, message = waitMessage(LimitKind.BUSY, until), until = until))
                 }
-                http.shapeLimit -> problem = "$label: Google ドライブのフォルダの上限（1 フォルダ 50 万件・100 階層）に当たるため送れません"
-                http.retryable -> stop.compareAndSet(null, Stop(retry = true, message = "アップロードが中断しました (${http.message})。あとで続けます。"))
+                http.shapeLimit -> {
+                    problem = "$label: Google ドライブのフォルダの上限（1 フォルダ 50 万件・100 階層）に当たるため送れません"
+                    return Outcome.REFUSED
+                }
+                http.retryable -> stop.compareAndSet(null, Stop(retry = true, message = "アップロードが中断しました (${http.message})。数分後に続けます。"))
                 else -> problem = "$label: ${http.message}"
             }
         } catch (error: Exception) {
             problem = "$label: ${error.message ?: error.javaClass.simpleName}"
         }
-        return false
+        return Outcome.FAILED
     }
 
     /**
@@ -567,12 +841,13 @@ class VaultUploader @Inject constructor(
     /** Thumbnails and archive checks read whole pictures: a few at a time, beside the sending. */
     private val preparing = Semaphore(PREPARE)
 
-    private suspend fun uploadOne(file: File) {
+    private suspend fun uploadOne(file: File, watch: Watch) {
         val key = session.key() ?: throw IllegalStateException("vault locked")
         val names = session.nameCipher() ?: throw IllegalStateException("vault locked")
         /** Deeper than Drive's 100 levels: the deepest folders become one. */
         val segments = outbox.segmentsOf(file)?.let { DriveShape.fitDepth(it) } ?: return
         val parent = index.ensureFolder(segments.dropLast(1))
+        watch.touch()
         val inFolder = (index.tree.value?.countIn(parent) ?: 0) + synchronized(claimed) { claimed[parent]?.count { !it.value.up } ?: 0 }
         if (inFolder >= DriveShape.FOLDER_ITEMS) throw DriveRefusal("folder full")
         val plainSize = file.length()
@@ -593,6 +868,7 @@ class VaultUploader @Inject constructor(
         var done = false
         try {
             val plan = transfer.prepare(tag, key, plainSize, name) { planFor(file, name, plainSize, modified) }
+            watch.touch()
             going.total = plan.cipherSize
             var counted = 0L
             val entry = transfer.send(
@@ -605,14 +881,17 @@ class VaultUploader @Inject constructor(
                 modified = modified,
             ) { at ->
                 going.sent = at
+                watch.touch()
                 /** Only what is new counts for the speed (after a resume the position goes back). */
                 if (at > counted) {
                     sentBytes.addAndGet(at - counted)
+                    sentTotal.addAndGet(at - counted)
                     counted = at
                 }
             }
             claimDone(parent, name)
             busyStreak.set(0)
+            soonStreak.set(0)
             index.addLater(entry)
             memory.forget(tag)
             file.delete()
@@ -648,11 +927,12 @@ class VaultUploader @Inject constructor(
      * ([PackPlan.build]), one Drive file each. [up] hears of each file that
      * went up (or was there already).
      */
-    private suspend fun uploadPack(files: List<File>, up: (File) -> Unit) = coroutineScope {
+    private suspend fun uploadPack(files: List<File>, watch: Watch, up: (File) -> Unit) = coroutineScope {
         val key = session.key() ?: throw IllegalStateException("vault locked")
         val names = session.nameCipher() ?: throw IllegalStateException("vault locked")
         val folder = outbox.segmentsOf(files.first())?.let { DriveShape.fitDepth(it) }?.dropLast(1) ?: return@coroutineScope
         val parent = index.ensureFolder(folder)
+        watch.touch()
         val inFolder = (index.tree.value?.countIn(parent) ?: 0) + synchronized(claimed) { claimed[parent]?.count { !it.value.up } ?: 0 }
         if (inFolder + files.size > DriveShape.FOLDER_ITEMS) throw DriveRefusal("folder full")
 
@@ -683,7 +963,7 @@ class VaultUploader @Inject constructor(
         val done = HashSet<Member>()
         try {
             /** Small pictures of all of them at once (a few at a time: [preparing]). */
-            val plans = members.map { m -> async { planFor(m.file, m.name, m.size, m.modified) } }.awaitAll()
+            val plans = members.map { m -> async { planFor(m.file, m.name, m.size, m.modified).also { watch.touch() } } }.awaitAll()
             var rest = members.zip(plans)
             going.total = plans.sumOf { it.cipherSize }
             var before = 0L
@@ -697,8 +977,10 @@ class VaultUploader @Inject constructor(
                         properties = session.propertiesFor(folder = false, plainSize = m.size), modified = m.modified,
                     ) { at ->
                         going.sent = before + at
+                        watch.touch()
                         if (at > counted) {
                             sentBytes.addAndGet(at - counted)
+                            sentTotal.addAndGet(at - counted)
                             counted = at
                         }
                     }
@@ -723,12 +1005,15 @@ class VaultUploader @Inject constructor(
                     modified = null,
                 ) { at ->
                     going.sent = before + at
+                    watch.touch()
                     if (at > counted) {
                         sentBytes.addAndGet(at - counted)
+                        sentTotal.addAndGet(at - counted)
                         counted = at
                     }
                 }
                 before += pack.length
+                watch.touch()
                 cache.putHeads(entry.id, pack.heads)
                 index.addLater(entry)
                 taken.forEach { memory.forget(it.tag) }
@@ -736,6 +1021,7 @@ class VaultUploader @Inject constructor(
                 if (id != null) sessions.edit().remove(PACK_PREFIX + id).apply()
             }
             busyStreak.set(0)
+            soonStreak.set(0)
         } finally {
             active.remove(goingKey)
             members.forEach { if (it !in done) unclaim(parent, it.name) }
@@ -828,6 +1114,40 @@ class VaultUploader @Inject constructor(
         const val NOTIFICATION_ID = 61_001
 
         const val WORK_LATER = "vault-upload-later"
+        const val WORK_CHECK = "vault-upload-check"
+        /** "Sending paused": Android stopped it and only the app being opened goes on. */
+        const val NOTIFICATION_PAUSED = 61_003
+
+        /** A worker asked for that has not started by then is asked for again. */
+        private const val KICK_STALE_MS = 60_000L
+        /** Files that failed in a pass go again after this. */
+        private const val FOLLOW_UP_MS = 5 * 60_000L
+        /** A file (or pack) with no answer and no byte sent for this long is stopped and goes in a later pass. */
+        private const val UNIT_STALL_MS = 10 * 60_000L
+        private const val CHECK_MINUTES = 15L
+
+        /** The check every 15 minutes, kept once ([ExistingPeriodicWorkPolicy.KEEP]). */
+        fun ensureCheck(context: Context) {
+            val request = PeriodicWorkRequestBuilder<VaultUploadCheckWorker>(CHECK_MINUTES, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_CHECK, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+
+        /** Android's stop reasons (WorkManager's and JobScheduler's are the same numbers), for the screen. */
+        fun stopReasonText(reason: Int, byJob: Boolean): String = when (reason) {
+            WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> "バックグラウンドの送信時間（1 日 6 時間）の上限"
+            WorkInfo.STOP_REASON_USER -> "タスク マネージャーから停止"
+            WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "ネットワークが切れた"
+            WorkInfo.STOP_REASON_TIMEOUT -> "実行時間の上限"
+            WorkInfo.STOP_REASON_QUOTA -> "バックグラウンド実行の割り当てを使い切った"
+            WorkInfo.STOP_REASON_APP_STANDBY -> "アプリ待機バケット"
+            WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "バックグラウンド制限（電池の設定）"
+            WorkInfo.STOP_REASON_DEVICE_STATE -> "端末の状態（省電力など）"
+            WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "システムの都合"
+            WorkInfo.STOP_REASON_PREEMPT -> "ほかの処理に交代"
+            else -> "理由 $reason"
+        } + if (byJob) "・ジョブ" else "・ワーカー"
 
         /** Files (or packs) going up at once (new files still start at most 2 a second: [DriveLimits]). */
         const val PARALLEL = 8
@@ -913,29 +1233,37 @@ class VaultUploadWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         uploader.workerStarted()
-        uploader.blockedAt()?.let { until ->
-            /** A limit is full: no notification, nothing sent; a run is set for when it frees up. */
-            uploader.scheduleAt(until)
+        try {
+            /** The transfer job sends now; it looks at the outbox once more before it ends. */
+            if (TransferJobs.active) return Result.success()
+            uploader.blockedAt()?.let { until ->
+                /** A limit is full: no notification, nothing sent; a run is set for when it frees up. */
+                uploader.scheduleAt(until)
+                return Result.success()
+            }
+            runCatching { setForeground(info(UploadProgress(running = true))) }
+            var lastShown = 0L
+            val end = uploader.runPasses(byJob = false) { progress ->
+                val now = System.currentTimeMillis()
+                if (now - lastShown > 1_000) {
+                    lastShown = now
+                    runCatching { setForeground(info(progress)) }
+                }
+            }
+            uploader.cleanTemp()
+            /**
+             * The next run is set here, never by Result.retry(): WorkManager's
+             * wait doubles from 30 seconds up to 5 hours, which looked like a
+             * sending that stopped for good. Last, as nothing suspends after it.
+             */
+            uploader.nextRunAfter(end)?.let { uploader.scheduleAt(it) }
             return Result.success()
-        }
-        runCatching { setForeground(info(UploadProgress(running = true))) }
-        var lastShown = 0L
-        val end = uploader.runPasses { progress ->
-            val now = System.currentTimeMillis()
-            if (now - lastShown > 1_000) {
-                lastShown = now
-                runCatching { setForeground(info(progress)) }
-            }
-        }
-        uploader.cleanTemp()
-        return when (end) {
-            VaultUploader.PassEnd.Done -> Result.success()
-            VaultUploader.PassEnd.Soon -> Result.retry()
-            is VaultUploader.PassEnd.At -> {
-                /** Nothing to do until the limit frees up: a run is set for then, and this one ends. */
-                uploader.scheduleAt(end.time)
-                Result.success()
-            }
+        } catch (stopped: CancellationException) {
+            /** Android stopped it (6 hours a day of a foreground service from Android 15, a quota): WorkManager runs it again. */
+            if (isStopped) uploader.stoppedBySystem(stopReason, byJob = false)
+            throw stopped
+        } finally {
+            uploader.workerEnded()
         }
     }
 
@@ -963,5 +1291,25 @@ class VaultUploadWorker @AssistedInject constructor(
         } else {
             ForegroundInfo(VaultUploader.NOTIFICATION_ID, notification)
         }
+    }
+}
+
+/**
+ * Every 15 minutes (with a network): files waiting and nothing sending means
+ * a request was lost or Android held one back; a pass starts
+ * ([VaultUploader.check]). It sends nothing itself.
+ */
+@HiltWorker
+class VaultUploadCheckWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val uploader: VaultUploader,
+    private val importer: VaultImporter,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        runCatching { importer.check() }
+        runCatching { uploader.check() }
+        return Result.success()
     }
 }

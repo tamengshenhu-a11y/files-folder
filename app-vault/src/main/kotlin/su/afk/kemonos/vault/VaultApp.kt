@@ -1,7 +1,9 @@
 package su.afk.kemonos.vault
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -15,6 +17,7 @@ import su.afk.kemonos.pawchive.settings.PawSettingsStore
 import su.afk.kemonos.preferences.ui.IUiSettingsWriter
 import su.afk.kemonos.vault.files.VaultDirectory
 import su.afk.kemonos.vault.files.VaultRoot
+import su.afk.kemonos.vault.store.TransferJobs
 import su.afk.kemonos.vault.store.VaultSession
 import su.afk.kemonos.vault.store.VaultUploader
 import javax.inject.Inject
@@ -55,6 +58,9 @@ class VaultApp : Application(), Configuration.Provider {
         /** The wallpaper service and other code without injection reach the vault through this. */
         VaultDirectory.root = vaultRoot
         VaultUploader.ensureChannel(this)
+        watchScreen()
+        /** Every 15 minutes: files waiting and nothing sending start a pass, whatever was lost before. */
+        VaultUploader.ensureCheck(this)
         scope.launch {
             /** Work folders of an unpack or an edit the app was closed during (nothing runs yet at start): plain copies, never kept. */
             vaultRoot.clearWork()
@@ -62,6 +68,35 @@ class VaultApp : Application(), Configuration.Provider {
             /** Anything left waiting from the last run goes up as soon as there is a network. */
             uploader.kick()
         }
+    }
+
+    /**
+     * Whether the app is on the screen: only then may the long transfer job
+     * start (Android 14+), and coming back resets Android's daily time for
+     * foreground services, so what waits is sent at once.
+     */
+    private fun watchScreen() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var started = 0
+
+            override fun onActivityStarted(activity: Activity) {
+                if (started++ == 0) {
+                    TransferJobs.visible = true
+                    uploader.appShown()
+                }
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                started = (started - 1).coerceAtLeast(0)
+                if (started == 0) TransferJobs.visible = false
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
     }
 
     /**
