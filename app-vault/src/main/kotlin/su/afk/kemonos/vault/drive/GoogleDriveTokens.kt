@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -36,6 +38,21 @@ sealed interface DriveAuthorization {
     data class NeedsScreen(val intent: PendingIntent) : DriveAuthorization
 
     data class Failed(val problem: DriveAuthProblem, val detail: String) : DriveAuthorization
+}
+
+/**
+ * The same question through the older Play services API ([GoogleDriveTokens.legacy]).
+ *
+ * It answers "this app is not registered" by name, where the newer screen
+ * just closes, and its own consent screen is a second way in.
+ */
+sealed interface LegacyAuthorization {
+    data class Granted(val token: String) : LegacyAuthorization
+
+    /** Play services' own consent screen: start [intent] for a result. */
+    data class NeedsScreen(val intent: Intent) : LegacyAuthorization
+
+    data class Failed(val problem: DriveAuthProblem, val detail: String) : LegacyAuthorization
 }
 
 enum class DriveAuthProblem {
@@ -107,6 +124,33 @@ class GoogleDriveTokens @Inject constructor(
         }
     }
 
+    /**
+     * [GoogleAuthUtil.getToken] for [scope]: no screen of its own, but it
+     * names the reason when Google refuses (UNREGISTERED_ON_API_CONSOLE when
+     * no OAuth client has this package and signing key) and gives Play
+     * services' older consent screen when one is needed.
+     */
+    suspend fun legacy(email: String, scope: String): LegacyAuthorization = withContext(Dispatchers.IO) {
+        if (!playServicesReady()) return@withContext LegacyAuthorization.Failed(DriveAuthProblem.NO_PLAY_SERVICES, "Google Play services")
+        try {
+            LegacyAuthorization.Granted(GoogleAuthUtil.getToken(context, Account(email, GOOGLE_ACCOUNT_TYPE), "oauth2:$scope"))
+        } catch (error: UserRecoverableAuthException) {
+            val intent = error.intent
+            if (intent != null) LegacyAuthorization.NeedsScreen(intent)
+            else LegacyAuthorization.Failed(DriveAuthProblem.OTHER, error.message.orEmpty())
+        } catch (error: GoogleAuthException) {
+            val detail = error.message.orEmpty()
+            val problem = when {
+                UNREGISTERED.any { it in detail } -> DriveAuthProblem.NOT_REGISTERED
+                NO_SUCH_ACCOUNT_LEGACY in detail -> DriveAuthProblem.ACCOUNT_NOT_ON_DEVICE
+                else -> DriveAuthProblem.OTHER
+            }
+            LegacyAuthorization.Failed(problem, detail)
+        } catch (error: Exception) {
+            LegacyAuthorization.Failed(DriveAuthProblem.OTHER, error.javaClass.simpleName + ": " + error.message.orEmpty())
+        }
+    }
+
     /** After Google's own screen came back. */
     fun fromScreen(data: Intent?): DriveAuthorization = try {
         interpret(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data))
@@ -167,6 +211,10 @@ class GoogleDriveTokens @Inject constructor(
         const val DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         private const val NO_SUCH_ACCOUNT = "matching credential"
+        private const val NO_SUCH_ACCOUNT_LEGACY = "BadUsername"
+
+        /** GoogleAuthUtil's words for an app Google does not know under this package and key. */
+        private val UNREGISTERED = listOf("UNREGISTERED_ON_API_CONSOLE", "INVALID_AUDIENCE", "INVALID_CLIENT_ID")
     }
 }
 

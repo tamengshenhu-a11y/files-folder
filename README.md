@@ -186,8 +186,15 @@ Google ドライブを使うには、Google Cloud でこのアプリを登録す
 
 1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作り、**Google Drive API** を有効にします。
 2. 「OAuth 同意画面」を作り、スコープに `https://www.googleapis.com/auth/drive.file` を追加します(公開前ならテストユーザーに自分のアカウントを追加)。
-3. 「認証情報」で **OAuth クライアント ID(Android)** を作り、パッケージ名 `su.afk.kemonos.vault` と、APK に署名した鍵の **SHA-1** を入れます。
-4. アプリを起動し、Google アカウントを選んで Drive へのアクセスを許可します。登録がまだのときは、アプリの画面にパッケージ名と SHA-1 が表示されます。
+3. 「認証情報」で **OAuth クライアント ID(Android)** を作り、パッケージ名 `su.afk.kemonos.vault` と、APK に署名した鍵の **SHA-1** を入れます。`apk/` の APK(debug・release とも同じ鍵)の SHA-1 は次のとおりです。
+
+   ```
+   35:6E:5D:23:E3:BF:17:16:41:B4:D0:D8:11:78:14:F0:61:5D:AC:E1
+   ```
+
+4. アプリを起動し、Google アカウントを選んで Drive へのアクセスを許可します。パッケージ名と SHA-1 は、許可の画面の下にも表示されます(「値をコピー」でコピーできます)。
+
+登録がないと、Google の許可の画面は開いた直後に閉じます。そのときアプリは、別の方法(Google Play 開発者サービスの以前の確認画面)で理由を確かめます。登録がないと分かれば「Google にこのアプリが登録されていません」と、登録する値を表示します。
 5. 初回はパスフレーズを決めて保管庫を作ります。別の端末では同じアカウントを選び、同じパスフレーズを入れると開けます。
 
 ### 階層ごとの並べ替えと絞り込み(全メニュー共通)
@@ -206,6 +213,21 @@ Google ドライブを使うには、Google Cloud でこのアプリを登録す
 - 「階層」のメニューから「〈いまの階層〉の設定を下の階層へ一括適用」を選ぶと、いまの階層から下のすべての階層に同じ設定が入ります。「初期設定に戻す」はその階層だけを戻します。
 - 設定はメニューごと・階層ごとに保存され、変えるまでフォルダを移ってもアプリを閉じても続きます。
 - ダウンロードメニューでは、お気に入りの一覧が「作者」、作者の投稿一覧が「投稿」です(作者は名前・更新日・お気に入り登録、投稿はタイトル・公開日で並べ替え、名前やタイトルで絞り込み)。投稿の一覧は読み込んだ分に効き、絞り込み中は下へ送ると続きを読み込みます。
+
+### APK と署名
+
+- できあがった APK は `apk/` にあります(`PawchiveVault-<version>-release.apk` と `-debug.apk`)。
+- どちらも同じ固定の鍵で署名しています。Google の登録(SHA-1)は、署名の鍵ごとに必要だからです。鍵はこのリポジトリには入れていません(公開リポジトリのため)。
+- 自分でビルドするときは、プロジェクト直下に `signing.properties`(git の対象外)を置くか、環境変数 `PAWVAULT_STOREFILE` / `PAWVAULT_STOREPASSWORD` / `PAWVAULT_KEYALIAS` / `PAWVAULT_KEYPASSWORD` で鍵を指定します。指定がないと、release は署名なし、debug はその PC の debug 鍵になります。鍵が変わると SHA-1 も変わるので、Google Cloud に追加の登録が必要です。
+
+   ```properties
+   storeFile=signing/pawchive-vault.p12
+   storePassword=…
+   keyAlias=pawchive-vault
+   keyPassword=…
+   ```
+
+- 署名の鍵が違う APK は上書きインストールできません。0.1.0(最初の debug 版)を入れている場合は、一度アンインストールしてから入れてください。
 
 ### 制限
 

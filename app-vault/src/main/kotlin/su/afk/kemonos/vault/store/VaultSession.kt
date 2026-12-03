@@ -2,6 +2,7 @@ package su.afk.kemonos.vault.store
 
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ import su.afk.kemonos.vault.drive.DriveAuthorization
 import su.afk.kemonos.vault.drive.DriveEntry
 import su.afk.kemonos.vault.drive.DriveHttpException
 import su.afk.kemonos.vault.drive.GoogleDriveTokens
+import su.afk.kemonos.vault.drive.LegacyAuthorization
 import su.afk.kemonos.vault.drive.VaultDriveApi
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -78,6 +80,13 @@ class VaultSession @Inject constructor(
     private val _consent = MutableStateFlow<PendingIntent?>(null)
     val consent: StateFlow<PendingIntent?> = _consent.asStateFlow()
 
+    /** Play services' older consent screen, for when the newer one closes at once ([GoogleDriveTokens.legacy]). */
+    private val _legacyConsent = MutableStateFlow<Intent?>(null)
+    val legacyConsent: StateFlow<Intent?> = _legacyConsent.asStateFlow()
+
+    /** The newer screen closed without an answer once: the older one is offered from then on. */
+    @Volatile private var preferLegacyScreen = false
+
     @Volatile private var master: MasterKey? = null
     @Volatile private var names: NameCipher? = null
 
@@ -97,13 +106,38 @@ class VaultSession @Inject constructor(
             return when (val result = tokens.authorize(email, GoogleDriveTokens.DRIVE_FILE)) {
                 is DriveAuthorization.Granted -> result.token
                 is DriveAuthorization.NeedsScreen -> {
+                    /**
+                     * Asked the older way before any screen: a grant given on the
+                     * older screen is used, and an app Google does not know is
+                     * told as such instead of a screen that closes at once.
+                     */
+                    when (val legacy = tokens.legacy(email, GoogleDriveTokens.DRIVE_FILE)) {
+                        is LegacyAuthorization.Granted -> return legacy.token
+                        is LegacyAuthorization.NeedsScreen -> if (preferLegacyScreen) {
+                            _legacyConsent.value = legacy.intent
+                            throw DriveAuthException("consent needed", needsScreen = true)
+                        }
+                        is LegacyAuthorization.Failed -> if (legacy.problem == DriveAuthProblem.NOT_REGISTERED) {
+                            throw DriveAuthException(REGISTRATION + legacy.problem.name + ": " + legacy.detail)
+                        }
+                    }
                     _consent.value = result.intent
                     throw DriveAuthException("consent needed", needsScreen = true)
                 }
-                is DriveAuthorization.Failed -> throw DriveAuthException(
-                    (if (result.problem == DriveAuthProblem.NOT_REGISTERED || result.problem == DriveAuthProblem.NO_PLAY_SERVICES) REGISTRATION else "") +
-                        result.problem.name + ": " + result.detail,
-                )
+                is DriveAuthorization.Failed -> when (val legacy = tokens.legacy(email, GoogleDriveTokens.DRIVE_FILE)) {
+                    is LegacyAuthorization.Granted -> legacy.token
+                    is LegacyAuthorization.NeedsScreen -> {
+                        _legacyConsent.value = legacy.intent
+                        throw DriveAuthException("consent needed", needsScreen = true)
+                    }
+                    is LegacyAuthorization.Failed -> {
+                        val problem = if (legacy.problem == DriveAuthProblem.OTHER) result.problem else legacy.problem
+                        throw DriveAuthException(
+                            (if (problem == DriveAuthProblem.NOT_REGISTERED || problem == DriveAuthProblem.NO_PLAY_SERVICES) REGISTRATION else "") +
+                                problem.name + ": " + result.detail + " / " + legacy.detail,
+                        )
+                    }
+                }
             }
         }
 
@@ -142,6 +176,40 @@ class VaultSession @Inject constructor(
 
     fun consentShown() {
         _consent.value = null
+    }
+
+    fun legacyConsentShown() {
+        _legacyConsent.value = null
+    }
+
+    /**
+     * Google's newer screen came back without access (it often closes at once
+     * when something is wrong). Asks the older way, which names the reason:
+     *
+     * @return null when access is there now or the older screen is offered
+     *         (the vault is then looked for again); else what to tell the person.
+     */
+    suspend fun afterScreenFailed(problem: DriveAuthProblem, detail: String): String? {
+        val email = account ?: return null
+        preferLegacyScreen = true
+        return when (val legacy = tokens.legacy(email, GoogleDriveTokens.DRIVE_FILE)) {
+            is LegacyAuthorization.Granted -> {
+                probe()
+                null
+            }
+            is LegacyAuthorization.NeedsScreen -> {
+                _status.value = VaultStatus.NeedsConsent(email)
+                _legacyConsent.value = legacy.intent
+                null
+            }
+            is LegacyAuthorization.Failed -> when {
+                legacy.problem == DriveAuthProblem.NOT_REGISTERED || problem == DriveAuthProblem.NOT_REGISTERED -> {
+                    _status.value = VaultStatus.NotRegistered(email, "${problem.name}: $detail / ${legacy.problem.name}: ${legacy.detail}")
+                    null
+                }
+                else -> "Google ドライブへのアクセスが許可されませんでした（${problem.name}: $detail / ${legacy.problem.name}: ${legacy.detail}）"
+            }
+        }
     }
 
     /** A different account: the vault there is a different one. Files waiting to upload stay and go there. */

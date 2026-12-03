@@ -150,7 +150,8 @@ class VaultCryptoTest {
             val enc = names.encrypt(name)
             assertEquals(enc, names.encrypt(name))
             assertTrue(NameCipher.looksEncrypted(enc))
-            assertFalse(name.isNotEmpty() && enc.contains(name))
+            /** Short names ("a") turn up in any base64 text by chance: only real names are checked. */
+            assertFalse(name.length >= 4 && enc.contains(name))
             assertTrue(enc.all { it.isLetterOrDigit() || it in "-_." })
             assertEquals(name, names.decrypt(enc))
         }

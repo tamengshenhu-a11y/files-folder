@@ -47,3 +47,10 @@ local.properties
 .claude
 AGENTS.md
 aak-zip-passwords.tsv
+
+# Signing key settings for release builds: never committed (the key stays out of the repository).
+signing.properties
+/signing/
+*.jks
+*.p12
+*.keystore

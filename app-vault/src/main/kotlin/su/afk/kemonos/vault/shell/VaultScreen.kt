@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import su.afk.kemonos.vault.crypto.PassphraseWrap
+import su.afk.kemonos.vault.drive.DriveAuthProblem
 import su.afk.kemonos.vault.drive.DriveAuthorization
 import su.afk.kemonos.vault.drive.GoogleDriveTokens
 import su.afk.kemonos.vault.store.UploadProgress
@@ -104,19 +105,38 @@ class VaultViewModel @Inject constructor(
         probe()
     }
 
+    val legacyConsent = session.legacyConsent
+
     /** Google's screen came back: the answer is read, then the vault looked for again. */
     fun onConsent(data: Intent?) {
         session.consentShown()
         when (val result = tokens.fromScreen(data)) {
             is DriveAuthorization.Granted -> probe()
-            is DriveAuthorization.Failed -> _message.value = "Google ドライブへのアクセスが許可されませんでした（${result.problem.name}）"
+            is DriveAuthorization.Failed -> afterScreenFailed(result.problem, result.detail)
             is DriveAuthorization.NeedsScreen -> probe()
         }
     }
 
+    /**
+     * Google's screen closed with no answer. When the app is not registered
+     * with Google it does so at once, before anyone could tap anything, so
+     * the reason is asked for instead of taking it as "no".
+     */
     fun consentCancelled() {
         session.consentShown()
-        _message.value = "Google ドライブへのアクセスを許可すると保管庫を使えます。"
+        afterScreenFailed(DriveAuthProblem.CANCELLED, "閉じられました")
+    }
+
+    private fun afterScreenFailed(problem: DriveAuthProblem, detail: String) {
+        viewModelScope.launch {
+            _message.value = session.afterScreenFailed(problem, detail)
+        }
+    }
+
+    /** Play services' older consent screen came back. */
+    fun onLegacyConsent(ok: Boolean) {
+        session.legacyConsentShown()
+        if (ok) probe() else _message.value = "Google ドライブへのアクセスを許可すると保管庫を使えます。"
     }
 
     fun create(passphrase: String, again: String) {
@@ -219,6 +239,13 @@ fun VaultScreen(vm: VaultViewModel, onClose: (() -> Unit)? = null) {
     LaunchedEffect(consent) {
         consent?.let { googleScreen.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
     }
+    val legacyConsent by vm.legacyConsent.collectAsStateWithLifecycle()
+    val legacyScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        vm.onLegacyConsent(result.resultCode == Activity.RESULT_OK)
+    }
+    LaunchedEffect(legacyConsent) {
+        legacyConsent?.let { legacyScreen.launch(it) }
+    }
     fun pickAccount() = chooser.launch(
         AccountManager.newChooseAccountIntent(null, null, arrayOf(GoogleDriveTokens.GOOGLE_ACCOUNT_TYPE), null, null, null, null),
     )
@@ -253,21 +280,25 @@ fun VaultScreen(vm: VaultViewModel, onClose: (() -> Unit)? = null) {
                 Button(onClick = ::pickAccount) { Text("アカウントを選ぶ") }
             }
             is VaultStatus.Checking -> Step("確認中", "${s.account} のドライブで保管庫を探しています…") { CircularProgressIndicator() }
-            is VaultStatus.NeedsConsent -> Step("2. ドライブへのアクセスを許可", "${s.account} の Google ドライブに、このアプリが作るファイルだけを置く許可が必要です。") {
-                Button(onClick = vm::probe) { Text("許可の画面を開く") }
-                TextButton(onClick = ::pickAccount) { Text("別のアカウントにする") }
+            is VaultStatus.NeedsConsent -> {
+                Step("2. ドライブへのアクセスを許可", "${s.account} の Google ドライブに、このアプリが作るファイルだけを置く許可が必要です。") {
+                    Button(onClick = vm::probe) { Text("許可の画面を開く") }
+                    TextButton(onClick = ::pickAccount) { Text("別のアカウントにする") }
+                }
+                Registration(
+                    vm.registration,
+                    "許可の画面がすぐ閉じるときは、Google Cloud にこのアプリがまだ登録されていないか、登録した SHA-1 がこの APK の署名と違います。",
+                )
             }
             is VaultStatus.NotRegistered -> {
-                val reg = vm.registration
                 Step(
                     "Google にこのアプリが登録されていません",
-                    "Google Cloud Console で OAuth クライアント（Android）を作り、次の値を登録してください。\n" +
-                        "パッケージ名: ${reg.packageName}\nSHA-1: ${reg.sha1 ?: "（読めませんでした）"}\n" +
-                        "API: Google Drive API を有効化、スコープ: drive.file\n詳細: ${s.detail}",
+                    "下の値で Google Cloud にこのアプリを登録してから、もう一度試してください。\n詳細: ${s.detail}",
                 ) {
                     Button(onClick = vm::probe) { Text("もう一度試す") }
                     TextButton(onClick = ::pickAccount) { Text("別のアカウントにする") }
                 }
+                Registration(vm.registration, null)
             }
             is VaultStatus.Missing -> CreateVault(s.account, busy, onCreate = vm::create, onOther = ::pickAccount)
             is VaultStatus.Locked -> UnlockVault(s.account, busy, onUnlock = vm::unlock, onOther = ::pickAccount)
@@ -276,6 +307,33 @@ fun VaultScreen(vm: VaultViewModel, onClose: (() -> Unit)? = null) {
                 TextButton(onClick = ::pickAccount) { Text("別のアカウントにする") }
             }
             is VaultStatus.Ready -> ReadyVault(s, vm, busy, upload, sync.running, cacheUsed, onOther = ::pickAccount)
+        }
+    }
+}
+
+/**
+ * What Google Cloud needs to know this app: its package and the SHA-1 of the
+ * key this APK is signed with. An OAuth client registered for another key
+ * (another build) does not count.
+ */
+@Composable
+private fun Registration(reg: su.afk.kemonos.vault.drive.DriveRegistration, lead: String?) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val text = "パッケージ名: ${reg.packageName}\nSHA-1: ${reg.sha1 ?: "（読めませんでした）"}"
+    Card {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Google Cloud への登録", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            lead?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text(text, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            Text(
+                "1. Google Cloud Console でプロジェクトを作り、Google Drive API を有効にする\n" +
+                    "2. OAuth 同意画面を作り、スコープ drive.file を追加する（「テスト」のままなら、使うアカウントをテストユーザーに追加）\n" +
+                    "3. 認証情報 → OAuth クライアント ID →「Android」で、上のパッケージ名と SHA-1 を登録する\n" +
+                    "登録が反映されるまで数分かかることがあります。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(text)) }) { Text("値をコピー") }
         }
     }
 }
