@@ -46,6 +46,10 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
                 onOpenCreator = viewModel::openCreator,
                 onDownloadCreator = viewModel::downloadCreator,
                 onSort = viewModel::onSort,
+                onLevelPick = viewModel::onLevelPick,
+                onLevelQuery = viewModel::onLevelQuery,
+                onLevelApplyBelow = viewModel::onLevelApplyBelow,
+                onLevelReset = viewModel::onLevelReset,
             )
         }
 
@@ -68,6 +72,9 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
                 onToggleSelected = viewModel::toggleSelected,
                 onSelectAll = viewModel::selectAllLoaded,
                 onDownloadSelected = viewModel::downloadSelected,
+                onLevelPick = viewModel::onLevelPick,
+                onLevelQuery = viewModel::onLevelQuery,
+                onLevelReset = viewModel::onLevelReset,
             )
         }
 

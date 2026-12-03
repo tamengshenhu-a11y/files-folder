@@ -27,6 +27,7 @@ import javax.inject.Singleton
 class PawDownloadRelocation @Inject constructor(
     private val settings: PawSettingsStore,
     private val staging: Optional<IDownloadStaging>,
+    private val saveTarget: Optional<su.afk.kemonos.pawchive.storage.PawSaveTarget>,
 ) : IDownloadRelocation {
 
     private val bases: List<String> by lazy {
@@ -43,14 +44,15 @@ class PawDownloadRelocation @Inject constructor(
     override fun currentPath(downloaderPath: String): String? {
         if (!canMoveNow()) return null
         return relocatedPath(downloaderPath, bases) { rootName ->
-            PawStorage.finalRoot(rootName, settings.local.value.placeAtStorageRoot).absolutePath
+            saveTarget.orElse(null)?.finalRoot(rootName)?.absolutePath
+                ?: PawStorage.finalRoot(rootName, settings.local.value.placeAtStorageRoot).absolutePath
         }
     }
 
     private fun canMoveNow(): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (accessCheckedAt == 0L || now - accessCheckedAt > ACCESS_RECHECK_MS) {
-            canMove = PawStorage.canWriteSharedRoot()
+            canMove = saveTarget.orElse(null)?.canPlace() ?: PawStorage.canWriteSharedRoot()
             accessCheckedAt = now
         }
         return canMove

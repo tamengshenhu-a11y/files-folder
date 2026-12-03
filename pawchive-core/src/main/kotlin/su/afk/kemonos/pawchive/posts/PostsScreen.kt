@@ -79,10 +79,18 @@ internal fun PostsScreen(
     onToggleSelected: (PostDomain) -> Unit = {},
     onSelectAll: () -> Unit = {},
     onDownloadSelected: (Set<PawFileKind>) -> Unit = {},
+    onLevelPick: (su.afk.kemonos.pawchive.levels.PawSortKey) -> Unit = {},
+    onLevelQuery: (String) -> Unit = {},
+    onLevelReset: () -> Unit = {},
 ) {
     var pending by remember { mutableStateOf<PostDomain?>(null) }
     var pendingBatch by remember { mutableStateOf(false) }
-    val listState = rememberRememberedListState("paw-posts|$memoryKey", state.posts.size + 1, ready = state.posts.isNotEmpty())
+    val level = state.level
+    val listState = rememberRememberedListState(
+        "paw-posts|$memoryKey" + (level?.setting?.let { "|${it.key}${it.ascending}|${it.query.trim()}" } ?: ""),
+        state.shown.size + 1,
+        ready = state.shown.isNotEmpty(),
+    )
 
     BackHandler(enabled = state.selecting) { onStopSelecting() }
 
@@ -115,11 +123,11 @@ internal fun PostsScreen(
     val imageLoader = LocalAppImageLoader.current
     val context = LocalContext.current
     val resolver = LocalDomainResolver.current
-    LaunchedEffect(listState, state.posts, state.thumb, resolver) {
+    LaunchedEffect(listState, state.shown, state.thumb, resolver) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .distinctUntilChanged()
             .collect { index ->
-                val upcoming = state.posts
+                val upcoming = state.shown
                     .drop(index)
                     .take(6)
                     .mapNotNull { it.thumbnailUrl(resolver) }
@@ -127,11 +135,15 @@ internal fun PostsScreen(
             }
     }
 
-    LaunchedEffect(listState, state.posts.size, state.endReached) {
+    /**
+     * Дальше по ленте — у конца показанного списка. С фильтром уровня показано
+     * меньше, чем загружено: тогда лента дочитывается, пока не кончится.
+     */
+    LaunchedEffect(listState, state.shown.size, state.posts.size, state.endReached) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
             .distinctUntilChanged()
             .collect { index ->
-                if (index != null && state.posts.isNotEmpty() && index >= state.posts.lastIndex - 3) {
+                if (index != null && state.posts.isNotEmpty() && index >= state.shown.lastIndex - 3) {
                     onLoadMore()
                 }
             }
@@ -206,6 +218,19 @@ internal fun PostsScreen(
                     )
                 }
 
+                if (level != null) {
+                    item(key = "level", contentType = "level") {
+                        PostsLevelHeader(
+                            ui = level,
+                            shown = state.shown.size,
+                            loaded = state.posts.size,
+                            onPick = onLevelPick,
+                            onQuery = onLevelQuery,
+                            onReset = onLevelReset,
+                        )
+                    }
+                }
+
                 state.error?.let { error ->
                     item {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -236,7 +261,7 @@ internal fun PostsScreen(
                 }
 
                 itemsIndexed(
-                    items = state.posts,
+                    items = state.shown,
                     key = { _, post -> post.id },
                     contentType = { _, _ -> "post" },
                 ) { _, post ->
@@ -360,4 +385,38 @@ private fun PostDomain.thumbnailUrl(resolver: IDomainResolver): String? {
         path = path,
         scheme = resolver.mediaUrlSchemeByService(service),
     )
+}
+
+/** Уровень «пост»: поиск по заголовку и порядок, оба помнятся. */
+@Composable
+private fun PostsLevelHeader(
+    ui: su.afk.kemonos.pawchive.levels.PawLevelUi,
+    shown: Int,
+    loaded: Int,
+    onPick: (su.afk.kemonos.pawchive.levels.PawSortKey) -> Unit,
+    onQuery: (String) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        androidx.compose.material3.OutlinedTextField(
+            value = ui.setting.query,
+            onValueChange = onQuery,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(stringResource(R.string.paw_posts_search_hint)) },
+        )
+        su.afk.kemonos.pawchive.levels.PawLevelRow(
+            ui = ui,
+            onPick = onPick,
+            onApplyBelow = {},
+            onReset = onReset,
+        )
+        if (ui.setting.isFiltered) {
+            Text(
+                text = stringResource(R.string.paw_posts_search_count, shown, loaded),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

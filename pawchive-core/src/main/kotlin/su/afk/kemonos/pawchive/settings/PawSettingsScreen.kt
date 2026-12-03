@@ -109,24 +109,34 @@ internal fun PawSettingsScreen(
                 onChecked = onWifiOnly,
             )
 
-            SwitchRow(
-                title = stringResource(R.string.paw_settings_storage_root),
-                checked = state.placeAtStorageRoot,
-                onChecked = onStorageRoot,
-            )
-            Text(
-                if (state.placeAtStorageRoot) stringResource(R.string.paw_settings_storage_root_hint, state.rootFolder)
-                else stringResource(R.string.paw_settings_location),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !state.canWriteShared) {
-                Button(onClick = {
-                    PawStorage.manageAccessIntent(context)?.let { context.startActivity(it) }
-                }) { Text(stringResource(R.string.paw_settings_grant)) }
-            }
-            if (state.canWriteShared) {
-                Button(onClick = onMoveExisting) { Text(stringResource(R.string.paw_settings_move)) }
+            val ownPlace = state.ownPlace
+            if (ownPlace != null) {
+                /** Сборка хранит загрузки у себя: папку в общей памяти выбирать и доступ давать не нужно. */
+                Text(
+                    ownPlace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                SwitchRow(
+                    title = stringResource(R.string.paw_settings_storage_root),
+                    checked = state.placeAtStorageRoot,
+                    onChecked = onStorageRoot,
+                )
+                Text(
+                    if (state.placeAtStorageRoot) stringResource(R.string.paw_settings_storage_root_hint, state.rootFolder)
+                    else stringResource(R.string.paw_settings_location),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !state.canWriteShared) {
+                    Button(onClick = {
+                        PawStorage.manageAccessIntent(context)?.let { context.startActivity(it) }
+                    }) { Text(stringResource(R.string.paw_settings_grant)) }
+                }
+                if (state.canWriteShared) {
+                    Button(onClick = onMoveExisting) { Text(stringResource(R.string.paw_settings_move)) }
+                }
             }
             SwitchRow(
                 title = stringResource(R.string.paw_settings_delete_archive),
@@ -142,14 +152,16 @@ internal fun PawSettingsScreen(
                     label = { Text(stringResource(mode.labelRes())) },
                 )
             }
-            OutlinedTextField(
-                value = state.rootFolder,
-                onValueChange = onRootFolder,
-                label = { Text(stringResource(R.string.paw_settings_root)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = onSaveRoot) { Text(stringResource(R.string.paw_save)) }
+            if (state.ownPlace == null) {
+                OutlinedTextField(
+                    value = state.rootFolder,
+                    onValueChange = onRootFolder,
+                    label = { Text(stringResource(R.string.paw_settings_root)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = onSaveRoot) { Text(stringResource(R.string.paw_save)) }
+            }
             SwitchRow(
                 title = stringResource(R.string.paw_settings_service_prefix),
                 checked = state.addServiceName,

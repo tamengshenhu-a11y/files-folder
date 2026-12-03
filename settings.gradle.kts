@@ -30,6 +30,7 @@ include(":app")
 include(":app-lite")
 include(":app-pawchive")
 include(":app-browse-extract")
+include(":app-vault")
 include(":pawchive-core")
 
 include(":feature:commonScreen-api")

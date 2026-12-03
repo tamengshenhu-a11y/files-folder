@@ -32,6 +32,8 @@ data class CreatorsState(
     val defaultKinds: Set<PawFileKind> = PawFileKind.ALL,
     /** Что предложить в выборе типов: Drive — только в сборке, которая его качает. */
     val kindChoices: List<PawFileKind> = PawFileKind.choices(driveSupported = false),
+    /** Уровень «автор» ([su.afk.kemonos.pawchive.levels.PawLevelStore]); null — в сборке уровней нет. */
+    val level: su.afk.kemonos.pawchive.levels.PawLevelUi? = null,
 )
 
 @HiltViewModel
@@ -43,6 +45,7 @@ class CreatorsViewModel @Inject constructor(
     private val sortStore: PawCreatorSortStore,
     private val settings: PawSettingsStore,
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
+    private val levels: su.afk.kemonos.pawchive.levels.PawLevelStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -56,6 +59,13 @@ class CreatorsViewModel @Inject constructor(
     private var primed = false
 
     init {
+        if (levels.enabled) {
+            viewModelScope.launch {
+                levels.settings.collect {
+                    _state.update { it.copy(level = levelUi(), creators = arrange(loaded)) }
+                }
+            }
+        }
         viewModelScope.launch {
             settings.local.collect { prefs ->
                 _state.update { it.copy(defaultKinds = prefs.defaultKinds) }
@@ -87,6 +97,34 @@ class CreatorsViewModel @Inject constructor(
         sortStore.write(sort)
         _state.update { it.copy(sort = sort, creators = sortCreators(loaded, sort)) }
     }
+
+    fun onLevelPick(key: su.afk.kemonos.pawchive.levels.PawSortKey) =
+        levels.update(su.afk.kemonos.pawchive.levels.PawLevel.CREATOR) { it.pick(key) }
+
+    fun onLevelQuery(query: String) =
+        levels.update(su.afk.kemonos.pawchive.levels.PawLevel.CREATOR) { it.copy(query = query) }
+
+    fun onLevelApplyBelow() = levels.applyBelow(su.afk.kemonos.pawchive.levels.PawLevel.CREATOR)
+
+    fun onLevelReset() = levels.reset(su.afk.kemonos.pawchive.levels.PawLevel.CREATOR)
+
+    private fun levelUi(): su.afk.kemonos.pawchive.levels.PawLevelUi {
+        val level = su.afk.kemonos.pawchive.levels.PawLevel.CREATOR
+        return su.afk.kemonos.pawchive.levels.PawLevelUi(
+            level = level,
+            label = levels.label(level),
+            setting = levels[level],
+            lowerLabels = level.below().map(levels::label),
+        )
+    }
+
+    /** По уровню, если он есть, иначе по прежней сортировке. */
+    private fun arrange(creators: List<FavoriteArtist>): List<FavoriteArtist> =
+        if (levels.enabled) {
+            su.afk.kemonos.pawchive.levels.sortCreators(creators, levels[su.afk.kemonos.pawchive.levels.PawLevel.CREATOR])
+        } else {
+            sortCreators(creators, _state.value.sort)
+        }
 
     fun openAccount() {
         navigationManager.switchTab(BottomTab.PROFILE)
@@ -122,7 +160,7 @@ class CreatorsViewModel @Inject constructor(
         try {
             val creators = favorites(site = PawSite.SITE, refresh = refresh)
             loaded = creators
-            _state.update { it.copy(loading = false, creators = sortCreators(creators, it.sort)) }
+            _state.update { it.copy(loading = false, creators = arrange(creators)) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

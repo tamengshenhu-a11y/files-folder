@@ -72,6 +72,10 @@ internal fun CreatorsScreen(
     onOpenCreator: (FavoriteArtist) -> Unit,
     onDownloadCreator: (FavoriteArtist, Set<PawFileKind>) -> Unit,
     onSort: (CreatorSort) -> Unit,
+    onLevelPick: (su.afk.kemonos.pawchive.levels.PawSortKey) -> Unit = {},
+    onLevelQuery: (String) -> Unit = {},
+    onLevelApplyBelow: () -> Unit = {},
+    onLevelReset: () -> Unit = {},
 ) {
     var pending by remember { mutableStateOf<FavoriteArtist?>(null) }
 
@@ -112,7 +116,12 @@ internal fun CreatorsScreen(
 
             else -> {
                 /** Сохраняется и при переходе к постам автора и обратно. */
-                var query by rememberSaveable { mutableStateOf("") }
+                var query by rememberSaveable { mutableStateOf(state.level?.setting?.query.orEmpty()) }
+                /** С уровнями запрос — часть настройки уровня «автор»: помнится и после перезапуска. */
+                val level = state.level
+                LaunchedEffect(level?.setting?.query) {
+                    level?.setting?.query?.let { saved -> if (saved != query) query = saved }
+                }
                 var scrubFraction by remember { mutableFloatStateOf(0f) }
                 var scrubbing by remember { mutableStateOf(false) }
                 val indexed = remember(state.creators) {
@@ -133,7 +142,7 @@ internal fun CreatorsScreen(
                  * сортировки, поиска и буквы указателя.
                  */
                 val listState = rememberRememberedListState(
-                    "paw-creators|${state.sort}|${query.trim()}|${scrubLetter ?: ""}",
+                    "paw-creators|${level?.setting?.let { "${it.key}${it.ascending}" } ?: state.sort}|${query.trim()}|${scrubLetter ?: ""}",
                     visible.size + 1,
                     ready = visible.isNotEmpty(),
                 )
@@ -159,7 +168,10 @@ internal fun CreatorsScreen(
                         .fillMaxSize()
                         .padding(padding),
                 ) {
-                CreatorSearchField(query = query, onQuery = { query = it })
+                CreatorSearchField(query = query, onQuery = {
+                    query = it
+                    if (level != null) onLevelQuery(it)
+                })
 
                 Box(
                     modifier = Modifier
@@ -205,7 +217,16 @@ internal fun CreatorsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            SortMenu(selected = state.sort, onSort = onSort)
+                            if (level != null) {
+                                su.afk.kemonos.pawchive.levels.PawLevelRow(
+                                    ui = level,
+                                    onPick = onLevelPick,
+                                    onApplyBelow = onLevelApplyBelow,
+                                    onReset = onLevelReset,
+                                )
+                            } else {
+                                SortMenu(selected = state.sort, onSort = onSort)
+                            }
                         }
                     }
                     } else {

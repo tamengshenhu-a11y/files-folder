@@ -44,6 +44,8 @@ class PawDownloadFinisher @Inject constructor(
     private val staging: Optional<IDownloadStaging>,
     /** Строки загрузок у обоих загрузчиков: системного и своего ([su.afk.kemonos.download.api.IDownloadUtil.enqueueQueueDownload]). */
     private val downloads: IDownloadRows,
+    /** Своё место для готовых файлов вместо общей памяти ([PawSaveTarget]). */
+    private val saveTarget: Optional<su.afk.kemonos.pawchive.storage.PawSaveTarget>,
 ) {
 
     /** Загрузки, которые уже перенесены и распакованы: [settle] и [sweepFinished] не делают это дважды. */
@@ -315,7 +317,13 @@ class PawDownloadFinisher @Inject constructor(
         val file = relocate(local) ?: local ?: return@withLock false
         if (isStaged(file)) return@withLock false
         handled += id
-        if (unpackJournaled(id, file, textsFor)) passwordWaiting += id
+        val target = saveTarget.orElse(null)
+        target?.onPlacing(file)
+        try {
+            if (unpackJournaled(id, file, textsFor)) passwordWaiting += id
+        } finally {
+            target?.onPlaced(file)
+        }
         announce(file, startedAt)
         file != local
     }
@@ -348,6 +356,8 @@ class PawDownloadFinisher @Inject constructor(
     private fun announce(file: File, sinceMs: Long) {
         _placed.value = _placed.value + 1
         _arrivals.tryEmit(file)
+        /** Своя папка приложения ([PawSaveTarget]) — не для галереи и файлового менеджера. */
+        if (saveTarget.isPresent) return
         val folder = file.parentFile ?: return
         val fresh = runCatching {
             folder.walkTopDown().maxDepth(ANNOUNCE_DEPTH)
@@ -459,11 +469,12 @@ class PawDownloadFinisher @Inject constructor(
 
     private fun relocate(source: File?): File? {
         if (source == null || !source.isFile) return source
-        if (!PawStorage.canWriteSharedRoot()) return source
+        val target = saveTarget.orElse(null)
+        if (!(target?.canPlace() ?: PawStorage.canWriteSharedRoot())) return source
         val relative = moveBases().firstNotNullOfOrNull { base -> relativeUnder(base, source) } ?: return source
         val rootName = relative.replace('\\', '/').substringBefore('/').trim()
         val rest = pathAboveDownloads(relative, rootName) ?: return source
-        val into = PawStorage.finalRoot(rootName, settings.read().placeAtStorageRoot)
+        val into = target?.finalRoot(rootName) ?: PawStorage.finalRoot(rootName, settings.read().placeAtStorageRoot)
         return PawStorage.moveWithoutOverwrite(source, File(into, rest)) ?: source
     }
 

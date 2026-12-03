@@ -1,0 +1,393 @@
+package su.afk.kemonos.vault.browse
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import su.afk.kemonos.vault.extract.ExtractService
+import su.afk.kemonos.vault.files.Entry
+import su.afk.kemonos.vault.files.FormatFamily
+import su.afk.kemonos.vault.files.Level
+import su.afk.kemonos.vault.files.LevelSettings
+import su.afk.kemonos.vault.files.LevelStore
+import su.afk.kemonos.vault.files.ListFilter
+import su.afk.kemonos.vault.files.Listing
+import su.afk.kemonos.vault.files.RootLayout
+import su.afk.kemonos.vault.files.SortKey
+import su.afk.kemonos.vault.files.SortOrder
+import su.afk.kemonos.vault.files.VaultPaths
+import su.afk.kemonos.vault.files.VaultRoot
+import su.afk.kemonos.vault.files.ViewMode
+import su.afk.kemonos.vault.files.ViewModes
+import su.afk.kemonos.vault.files.ViewRule
+import su.afk.kemonos.vault.store.SyncState
+import su.afk.kemonos.vault.store.UploadProgress
+import su.afk.kemonos.vault.store.VaultCache
+import su.afk.kemonos.vault.store.VaultTree
+import su.afk.kemonos.vault.store.VaultUploader
+import su.afk.kemonos.vault.ui.TileBadge
+import java.io.File
+import javax.inject.Inject
+
+data class ViewerState(val paths: List<String>, val start: Int)
+
+/**
+ * Files lying directly in a folder, shown as a strip under its row.
+ * @param more how many of its files did not fit in the strip.
+ * @param reversed [files] are the folder's last ones, last first.
+ */
+data class FolderPreview(val files: List<Entry>, val more: Int, val reversed: Boolean = false)
+
+data class BrowseState(
+    /** The vault is open on this phone and its index is read. */
+    val open: Boolean = false,
+    val rootPath: String = VaultPaths.ROOT.path,
+    val rootName: String = VaultPaths.ROOT.name,
+    /** Folders below the vault root, outermost first. Empty = the root itself. */
+    val path: List<String> = emptyList(),
+    val loading: Boolean = true,
+    val entries: List<Entry> = emptyList(),
+    val totalInFolder: Int = 0,
+    val extensions: List<Pair<String, Int>> = emptyList(),
+    /** The level listed here (作者, 投稿, ファイル …) and every level's sort and filter. */
+    val level: Level = Level.CREATOR,
+    val levels: LevelSettings = LevelSettings(),
+    val presentLevels: List<Level> = Level.entries.toList(),
+    /** Tiles instead of a list, for the folder on screen. */
+    val grid: Boolean = false,
+    /** The current folder's choice was set for everything below it too. */
+    val gridBelow: Boolean = false,
+    val badges: Map<String, TileBadge> = emptyMap(),
+    /** Folder path -> its own files; only folders that hold files directly. */
+    val previews: Map<String, FolderPreview> = emptyMap(),
+    val viewer: ViewerState? = null,
+    /** One-line result, shown until dismissed. */
+    val notice: String? = null,
+    /** The strip under each folder shows its files last first. */
+    val previewReversed: Boolean = false,
+    /** Bytes in the vault (plain sizes); -1 until the index is read. */
+    val vaultBytes: Long = -1,
+    val vaultFiles: Int = 0,
+    val sync: SyncState = SyncState(),
+    val upload: UploadProgress = UploadProgress(),
+    /** Every folder's strip is in: the rows have their final height, and a kept position can be put back. */
+    val previewsReady: Boolean = false,
+) {
+    val order: SortOrder get() = levels[level].order
+    val filter: ListFilter get() = levels[level].filter
+}
+
+/**
+ * The Browse menu: the vault on Google Drive, as folders and files.
+ *
+ * Names come from the index (decrypted on the phone); pictures from the small
+ * picture kept in each encrypted file, or the file itself when it is opened.
+ * Sort and filter are per level ([Level]), kept until changed; list or tiles
+ * per folder ([ViewModes]).
+ */
+@HiltViewModel
+class BrowseViewModel @Inject constructor(
+    @param:ApplicationContext context: Context,
+    private val root: VaultRoot,
+    private val extract: ExtractService,
+    private val cache: VaultCache,
+    private val uploader: VaultUploader,
+) : ViewModel() {
+
+    private val prefs = context.getSharedPreferences("browse", Context.MODE_PRIVATE)
+    private val levelStore = LevelStore(context, LevelStore.BROWSE)
+
+    /** Scroll positions of every folder's list and strip, kept across launches. */
+    val scrollMemory = su.afk.kemonos.ui.scroll.AppScrollMemory.get(context)
+
+    private val _state = MutableStateFlow(
+        BrowseState(
+            previewReversed = prefs.getBoolean(KEY_PREVIEW_REVERSED, false),
+            levels = levelStore.value,
+        )
+    )
+    val state: StateFlow<BrowseState> = _state.asStateFlow()
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private var viewModes: ViewModes = loadViewModes()
+
+    private var layout: RootLayout? = null
+    private var tree: VaultTree? = null
+    @Volatile private var raw: List<Entry> = emptyList()
+    private var loadJob: Job? = null
+    private var previewJob: Job? = null
+    private var badgeJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            combine(root.layout, root.index.tree) { l, t -> l to t }.collect { (l, t) ->
+                layout = l
+                tree = t
+                _state.update { it.copy(open = t != null, presentLevels = Level.present(l.creatorDepth)) }
+                reload()
+            }
+        }
+        viewModelScope.launch { root.index.sync.collect { s -> _state.update { it.copy(sync = s) } } }
+        viewModelScope.launch { uploader.progress.collect { p -> _state.update { it.copy(upload = p) } } }
+        viewModelScope.launch {
+            levelStore.settings.collect { levels ->
+                _state.update { it.copy(levels = levels) }
+                publish()
+                loadPreviews(raw)
+            }
+        }
+    }
+
+    fun onResume() {
+        uploader.refreshCounts()
+        reload()
+    }
+
+    /** Reads the whole vault from Drive again: changes made on another phone. */
+    fun refreshFromDrive() {
+        viewModelScope.launch { root.index.refresh() }
+    }
+
+    fun dismissNotice() = _state.update { it.copy(notice = null) }
+
+    /** Lists the folder on screen from the index. */
+    fun reload() {
+        val current = layout ?: return
+        val t = tree
+        loadJob?.cancel()
+        if (t == null) {
+            raw = emptyList()
+            _state.update { it.copy(loading = false, entries = emptyList(), previews = emptyMap()) }
+            return
+        }
+        loadJob = viewModelScope.launch {
+            val wanted = _state.value.path
+            val (path, listed) = withContext(Dispatchers.Default) {
+                val path = t.existingPrefix(wanted)
+                path to list(t, path)
+            }
+            raw = listed
+            val totals = withContext(Dispatchers.Default) { t.statsOf(t.rootId) }
+            _state.update {
+                it.withPath(path, current).copy(loading = false, vaultBytes = totals.bytes, vaultFiles = totals.files)
+            }
+            publish()
+            loadPreviews(listed)
+            loadBadges(listed)
+        }
+    }
+
+    fun open(entry: Entry) {
+        if (entry.isDirectory) {
+            _state.update { it.moveTo(it.path + entry.name) }
+            reload()
+            return
+        }
+        if (entry.family == FormatFamily.IMAGE || entry.family == FormatFamily.GIF) {
+            val pictures = _state.value.entries.filter { it.family == FormatFamily.IMAGE || it.family == FormatFamily.GIF }
+            _state.update {
+                it.copy(viewer = ViewerState(pictures.map(Entry::path), pictures.indexOfFirst { p -> p.path == entry.path }.coerceAtLeast(0)))
+            }
+        }
+    }
+
+    fun closeViewer() = _state.update { it.copy(viewer = null) }
+
+    /** Up one folder. false at the root, so the system back can leave the app. */
+    fun up(): Boolean {
+        if (_state.value.path.isEmpty()) return false
+        _state.update { it.moveTo(it.path.dropLast(1)) }
+        reload()
+        return true
+    }
+
+    /** Jump to a breadcrumb: 0 is the root. */
+    fun goTo(depth: Int) {
+        if (depth >= _state.value.path.size) return
+        _state.update { it.moveTo(it.path.take(depth)) }
+        reload()
+    }
+
+    /** Opens a folder from elsewhere, such as the result of an unpack. */
+    fun show(folder: File) {
+        val segments = root.segmentsOf(folder) ?: return
+        _state.update { it.moveTo(segments).copy(viewer = null) }
+        reload()
+    }
+
+    // ---- per-level sort and filter ---------------------------------------------------------
+
+    fun setSort(key: SortKey) = levelStore.update(_state.value.level) { it.pick(key) }
+
+    fun toggleExtension(ext: String) = levelStore.update(_state.value.level) { setting ->
+        setting.copy(extensions = if (ext in setting.extensions) setting.extensions - ext else setting.extensions + ext)
+    }
+
+    fun setQuery(query: String) = levelStore.update(_state.value.level) { it.copy(query = query) }
+
+    fun clearFilter() = levelStore.update(_state.value.level) { it.copy(extensions = emptySet(), query = "") }
+
+    /** This level's sort and filter for every level under it too. */
+    fun applyBelow() = levelStore.applyBelow(_state.value.level)
+
+    fun resetLevel() = levelStore.reset(_state.value.level)
+
+    /**
+     * List or tiles for the folder on screen.
+     * @param below also for every folder under it, replacing their own choices.
+     */
+    fun setView(mode: ViewMode, below: Boolean) {
+        val path = _state.value.path
+        viewModes = if (below) viewModes.setBelow(path, mode) else viewModes.setHere(path, mode)
+        prefs.edit().putString(KEY_VIEW_MODES, json.encodeToString(viewModes.rules.values.toList())).apply()
+        val current = layout ?: return
+        _state.update { it.withPath(path, current) }
+    }
+
+    /** A file tapped in a folder's strip. Pictures open in the viewer with all of that folder's pictures. */
+    fun openPreview(folderPath: String, file: Entry) {
+        if (file.family != FormatFamily.IMAGE && file.family != FormatFamily.GIF) return
+        val t = tree ?: return
+        val segments = VaultPaths.segments(folderPath) ?: return
+        val setting = _state.value.levels[levelAt(segments.size)]
+        val pictures = Listing.arrange(list(t, segments).filter { !it.isDirectory }, setting.order, ListFilter())
+            .filter { it.family == FormatFamily.IMAGE || it.family == FormatFamily.GIF }
+        val start = pictures.indexOfFirst { it.path == file.path }.coerceAtLeast(0)
+        _state.update { it.copy(viewer = ViewerState(pictures.map(Entry::path), start)) }
+    }
+
+    fun setPreviewReversed(reversed: Boolean) {
+        if (_state.value.previewReversed == reversed) return
+        prefs.edit().putBoolean(KEY_PREVIEW_REVERSED, reversed).apply()
+        _state.update { it.copy(previewReversed = reversed) }
+        loadPreviews(raw)
+    }
+
+    /** Moves a file or folder to the Drive trash. */
+    fun trash(entry: Entry) {
+        val node = root.nodeOf(entry.path) ?: return
+        viewModelScope.launch {
+            val ok = runCatching { root.index.trash(node.id) }.isSuccess
+            if (ok) cache.forget(node.id)
+            _state.update {
+                it.copy(notice = if (ok) "「${entry.name}」を Google ドライブのゴミ箱へ移しました（30 日以内ならドライブから戻せます）。"
+                else "「${entry.name}」を削除できませんでした。通信を確かめてください。")
+            }
+        }
+    }
+
+    private fun levelAt(depth: Int): Level = Level.at(depth, layout?.creatorDepth)
+
+    private fun BrowseState.withPath(path: List<String>, current: RootLayout) = copy(
+        path = path,
+        level = Level.at(path.size, current.creatorDepth),
+        grid = viewModes.modeFor(path) == ViewMode.GRID,
+        gridBelow = viewModes.appliesBelow(path),
+    )
+
+    /** Leaving for another folder: clear what belonged to this one right away. */
+    private fun BrowseState.moveTo(path: List<String>): BrowseState {
+        val current = layout ?: return copy(path = path)
+        return withPath(path, current).copy(entries = emptyList(), previews = emptyMap(), badges = emptyMap(), loading = true, previewsReady = false)
+    }
+
+    private fun publish() {
+        val s = _state.value
+        _state.update {
+            it.copy(
+                entries = Listing.arrange(raw, s.order, s.filter),
+                totalInFolder = raw.size,
+                extensions = Listing.extensionsIn(raw),
+            )
+        }
+    }
+
+    /**
+     * Up to [PREVIEW_LIMIT] files lying directly in each folder, in the order
+     * and format filter of the level they are on.
+     */
+    private fun loadPreviews(listed: List<Entry>) {
+        previewJob?.cancel()
+        val t = tree ?: return
+        val s = _state.value
+        val inner = s.levels[levelAt(s.path.size + 1)]
+        val formats = ListFilter(extensions = inner.extensions)
+        previewJob = viewModelScope.launch(Dispatchers.Default) {
+            val previews = HashMap<String, FolderPreview>()
+            listed.filter { it.isDirectory }.forEach { folder ->
+                if (!isActive) return@launch
+                val segments = VaultPaths.segments(folder.path) ?: return@forEach
+                val files = Listing.arrange(list(t, segments).filter { !it.isDirectory }, inner.order, formats)
+                if (files.isNotEmpty()) previews[folder.path] = previewOf(files)
+            }
+            _state.update { it.copy(previews = previews, previewsReady = true) }
+            loadBadges(previews.values.flatMap { it.files })
+        }
+    }
+
+    private fun previewOf(files: List<Entry>): FolderPreview {
+        val reversed = _state.value.previewReversed
+        val shown = if (reversed) files.asReversed() else files
+        return FolderPreview(shown.take(PREVIEW_LIMIT), (files.size - PREVIEW_LIMIT).coerceAtLeast(0), reversed)
+    }
+
+    /**
+     * Lock or check marks on archives: done from the unpack record, locked from
+     * what the archive said when it was uploaded (kept in its encrypted head).
+     */
+    private fun loadBadges(entries: List<Entry>) {
+        val archives = entries.filter { it.family == FormatFamily.ARCHIVE }
+        if (archives.isEmpty()) return
+        badgeJob = viewModelScope.launch(Dispatchers.IO) {
+            archives.forEach { entry ->
+                if (!isActive) return@launch
+                val node = root.nodeOf(entry.path) ?: return@forEach
+                val badge = when {
+                    extract.ledger.isDone(node.id, node.size) -> TileBadge.DONE
+                    cache.head(node.id)?.meta?.locked == true -> TileBadge.LOCKED
+                    else -> TileBadge.NONE
+                }
+                if (badge != TileBadge.NONE) _state.update { it.copy(badges = it.badges + (entry.path to badge)) }
+            }
+        }
+    }
+
+    private fun list(t: VaultTree, path: List<String>): List<Entry> {
+        val folder = t.folderAt(path) ?: return emptyList()
+        return t.childrenOf(folder).map { node ->
+            val stats = if (node.folder) t.statsOf(node.id) else null
+            Entry(
+                path = VaultPaths.pathOf(path + node.name),
+                name = node.name,
+                isDirectory = node.folder,
+                size = stats?.bytes ?: node.size,
+                modified = stats?.newest?.takeIf { it > 0 } ?: node.modified,
+                childCount = if (node.folder) t.childrenOf(node.id).size else -1,
+            )
+        }
+    }
+
+    private fun loadViewModes(): ViewModes {
+        val stored = prefs.getString(KEY_VIEW_MODES, null) ?: return ViewModes()
+        val rules = runCatching { json.decodeFromString<List<ViewRule>>(stored) }.getOrDefault(emptyList())
+        return ViewModes(rules.associateBy { it.path })
+    }
+
+    private companion object {
+        const val KEY_PREVIEW_REVERSED = "preview_reversed"
+        const val KEY_VIEW_MODES = "view_modes"
+        const val PREVIEW_LIMIT = 20
+    }
+}

@@ -39,6 +39,8 @@ data class PawSettingsState(
     val deleteArchive: Boolean = true,
     val canWriteShared: Boolean = false,
     val placeAtStorageRoot: Boolean = false,
+    /** Загрузки уходят в собственное место сборки ([su.afk.kemonos.pawchive.storage.PawSaveTarget]): его описание. */
+    val ownPlace: String? = null,
     /** Файлов в PawFileLedger. */
     val remembered: Int = 0,
     /** Файлов и ссылок, которых у источника нет ([su.afk.kemonos.pawchive.download.PawUnavailableFiles]). */
@@ -57,12 +59,14 @@ class PawSettingsViewModel @Inject constructor(
     private val unavailable: su.afk.kemonos.pawchive.download.PawUnavailableFiles,
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
     private val driveScreen: java.util.Optional<su.afk.kemonos.pawchive.drive.PawDriveAccountsScreen>,
+    saveTarget: java.util.Optional<su.afk.kemonos.pawchive.storage.PawSaveTarget>,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
         PawSettingsState(
             kindChoices = PawFileKind.choices(drive.supported),
             driveAccounts = drive.supported && driveScreen.isPresent,
+            ownPlace = saveTarget.orElse(null)?.settingsDescription(),
         ),
     )
 

@@ -140,4 +140,14 @@
     <string name="paw_download_notif_posts_gone">%1$d posts could not be had (asked again at the end); %2$d of their files are written down and not asked for again.</string>
     <string name="paw_download_notif_recovered">%1$d posts left for last could be had after all.</string>
     <string name="paw_download_notif_post_gone">%1$d files were not asked for: the other files of their posts were gone from the server (checked again next time).</string>
+    <string name="paw_level_chip">Level: %1$s</string>
+    <string name="paw_level_apply_below">Apply the %1$s setting to the levels below (%2$s)</string>
+    <string name="paw_level_reset">Reset %1$s to the default</string>
+    <string name="paw_level_key_name">Name</string>
+    <string name="paw_level_key_title">Title</string>
+    <string name="paw_level_key_updated">Updated</string>
+    <string name="paw_level_key_published">Published</string>
+    <string name="paw_level_key_favorited">Favorited</string>
+    <string name="paw_posts_search_hint">Search titles</string>
+    <string name="paw_posts_search_count">%1$d of %2$d loaded posts</string>
 </resources>

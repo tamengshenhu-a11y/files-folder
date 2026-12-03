@@ -47,7 +47,15 @@ data class PostsState(
     val selected: Set<String> = emptySet(),
     /** Пост -> сколько скачано по видам файлов по умолчанию. Нет записи — ни скачанного, ни списанного. */
     val downloaded: Map<String, PostMark> = emptyMap(),
+    /** Уровень «пост» ([su.afk.kemonos.pawchive.levels.PawLevelStore]); null — в сборке уровней нет. */
+    val level: su.afk.kemonos.pawchive.levels.PawLevelUi? = null,
+    /** Что показывает список: [posts] по настройке уровня, без неё — как есть. */
+    val shown: List<PostDomain> = posts,
 )
+
+/** [PostsState.shown] заново: после новых постов или новой настройки. */
+private fun PostsState.arranged(): PostsState =
+    copy(shown = level?.let { su.afk.kemonos.pawchive.levels.arrangePosts(posts, it.setting) } ?: posts)
 
 @HiltViewModel(assistedFactory = PostsViewModel.Factory::class)
 class PostsViewModel @AssistedInject constructor(
@@ -62,6 +70,7 @@ class PostsViewModel @AssistedInject constructor(
     drive: su.afk.kemonos.pawchive.drive.PawDriveDownloads,
     private val driveIndex: su.afk.kemonos.pawchive.drive.DriveFileIndex,
     private val unavailable: su.afk.kemonos.pawchive.download.PawUnavailableFiles,
+    private val levels: su.afk.kemonos.pawchive.levels.PawLevelStore,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -84,6 +93,20 @@ class PostsViewModel @AssistedInject constructor(
     private var goneKeys: Set<String> = emptySet()
 
     init {
+        if (levels.enabled) {
+            viewModelScope.launch {
+                levels.settings.collect {
+                    val level = su.afk.kemonos.pawchive.levels.PawLevel.POST
+                    val ui = su.afk.kemonos.pawchive.levels.PawLevelUi(
+                        level = level,
+                        label = levels.label(level),
+                        setting = levels[level],
+                        lowerLabels = level.below().map(levels::label),
+                    )
+                    _state.update { it.copy(level = ui).arranged() }
+                }
+            }
+        }
         viewModelScope.launch {
             settings.local.collect { prefs ->
                 _state.update { it.copy(thumb = prefs.thumb, defaultKinds = prefs.defaultKinds) }
@@ -173,6 +196,14 @@ class PostsViewModel @AssistedInject constructor(
         _state.update { it.copy(message = "started") }
     }
 
+    fun onLevelPick(key: su.afk.kemonos.pawchive.levels.PawSortKey) =
+        levels.update(su.afk.kemonos.pawchive.levels.PawLevel.POST) { it.pick(key) }
+
+    fun onLevelQuery(query: String) =
+        levels.update(su.afk.kemonos.pawchive.levels.PawLevel.POST) { it.copy(query = query) }
+
+    fun onLevelReset() = levels.reset(su.afk.kemonos.pawchive.levels.PawLevel.POST)
+
     fun startSelecting() = _state.update { it.copy(selecting = true) }
 
     fun stopSelecting() = _state.update { it.copy(selecting = false, selected = emptySet()) }
@@ -188,7 +219,7 @@ class PostsViewModel @AssistedInject constructor(
          * Скачанные целиком не выбираются: повторно их всё равно не скачать. Как
          * и посты, где остались только файлы, которых у источника нет.
          */
-        val notDone = state.posts.filter { post -> state.downloaded[post.id]?.complete != true }
+        val notDone = state.shown.filter { post -> state.downloaded[post.id]?.complete != true }
         state.copy(selected = notDone.map { it.id }.toSet())
     }
 
@@ -234,7 +265,7 @@ class PostsViewModel @AssistedInject constructor(
                     posts = merged,
                     nextOffset = offset + chunk.size,
                     endReached = chunk.size < PawPostsRepository.PAGE_SIZE,
-                )
+                ).arranged()
             }
             markDownloaded()
         } catch (cancelled: CancellationException) {
