@@ -49,13 +49,13 @@ android {
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "su.afk.kemonos.vault"
+        applicationId = "su.afk.pfile.vault"
 
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
 
-        versionName = "0.1.2"
-        versionCode = 3
+        versionName = "0.1.3"
+        versionCode = 4
     }
 
     signingConfigs {

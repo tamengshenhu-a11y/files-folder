@@ -1,7 +1,7 @@
 <h1 align="center">files-folder</h1>
 
 <p align="center">
-  Android アプリ「Pawchive Folder」「Pawchive Vault」と、その土台になっている Kemonos 派生アプリのソース一式です。
+  Android アプリ「Pawchive Folder」「Pfile vault」と、その土台になっている Kemonos 派生アプリのソース一式です。
   <br/>
   This repository is an unofficial fork of <a href="https://github.com/Helandy/Kemonos">Kemonos</a> (MIT).
   It holds the source of a few Android apps built from one Gradle project.
@@ -14,7 +14,7 @@
 | モジュール | アプリ名 | applicationId | 内容 |
 |---|---|---|---|
 | `app-browse-extract` | Pawchive Folder | `su.afk.kemonos.browseextract` | 保存したファイルの閲覧・解凍と、Pawchive からの一括ダウンロード。この fork の中心 |
-| `app-vault` | Pawchive Vault | `su.afk.kemonos.vault` | Pawchive Folder と同じメニューで、保存先を Google ドライブにした版。ファイルは必ず暗号化してアップロードし、アプリの中で復号して見る |
+| `app-vault` | Pfile vault | `su.afk.pfile.vault` | Pawchive Folder と同じメニューで、保存先を Google ドライブにした版。ファイルは必ず暗号化してアップロードし、アプリの中で復号して見る |
 | `app-pawchive` | Kemonos Pawchive | `su.afk.kemonos.pawchive` | Pawchive 専用のダウンローダー |
 | `app-lite` | Kemonos Lite | `su.afk.kemonos.lite` | ダウンロードだけに絞った版 |
 | `app` | Kemonos | `su.afk.kemonos` | 元の Kemonos とほぼ同じ全機能版(PikPak 転送を追加) |
@@ -146,13 +146,13 @@ Google のログインを使うには、最初に一度、Google Cloud にこの
 - **通知**: 一括ダウンロード中の進み具合を出すのに使います。
 - **正確なアラーム**: 壁紙を決めた時刻に切り替えるのに使います。
 
-## Pawchive Vault(アプリ名: Pfile vault)
+## Pfile vault
 
 Pawchive Folder の保存の仕組みを入れ替えた別アプリです(`app-vault`)。メニュー(閲覧・解凍・編集・ダウンロード・壁紙)とそれぞれの動きは Pawchive Folder と同じで、違うのは**ファイルの置き場所**です。
 
 | | Pawchive Folder | Pawchive Vault |
 |---|---|---|
-| 保存先 | 端末の `/storage/emulated/0/Pawchiv/作者/投稿/` | Google ドライブの `Pawchive Vault` フォルダ |
+| 保存先 | 端末の `/storage/emulated/0/Pawchiv/作者/投稿/` | Google ドライブの `Pfile vault` フォルダ |
 | ファイルの形 | そのまま | **必ず暗号化**(中身・ファイル名・フォルダ名・サムネイル) |
 | 端末に残るもの | すべて | 何も残さない(閲覧用の暗号化キャッシュだけ) |
 | 必要な権限 | すべてのファイルへのアクセス | なし(ストレージ権限を一切使わない) |
@@ -166,7 +166,7 @@ Pawchive Folder の保存の仕組みを入れ替えた別アプリです(`app-v
 
 ### 閲覧
 
-- 閲覧・解凍・編集・壁紙のどのメニューも、保管庫の中身を `/Pawchive Vault/作者/投稿/ファイル` という仮のパスで扱います。端末上にそういうフォルダはなく、Drive のファイルに読み替えて必要な分だけ取りに行きます。
+- 閲覧・解凍・編集・壁紙のどのメニューも、保管庫の中身を `/Pfile vault/作者/投稿/ファイル` という仮のパスで扱います。端末上にそういうフォルダはなく、Drive のファイルに読み替えて必要な分だけ取りに行きます。
 - 一覧・サムネイルは、暗号化ファイルの先頭(暗号化されたメタ情報と小さなサムネイル)だけを読んで出します。開いた画像・動画・PDF は暗号化されたままキャッシュ(`cache/vault-files`、上限は 512 MB / 1 GB / 4 GB から選択)に置き、表示するときにだけ復号します。
 - 外部アプリ(動画プレーヤー、PDF ビューア、共有)と壁紙の動画・GIF には、読みながら復号する `content://<パッケージ>.vault/…` を渡します。復号したファイルは書き出しません。
 - 解凍と編集は、元のファイルをアプリ専用の作業フォルダに取り出して復号し、結果を送信待ちフォルダへ置いて暗号化アップロードします。作業フォルダは終わったら(アプリが落ちた場合は次の起動時に)消します。
@@ -186,7 +186,7 @@ Google ドライブを使うには、Google Cloud でこのアプリを登録す
 
 1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作り、**Google Drive API** を有効にします。
 2. 「OAuth 同意画面」を作り、スコープに `https://www.googleapis.com/auth/drive.file` を追加します(公開前ならテストユーザーに自分のアカウントを追加)。
-3. 「認証情報」で **OAuth クライアント ID(Android)** を作り、パッケージ名 `su.afk.kemonos.vault` と、APK に署名した鍵の **SHA-1** を入れます。`apk/` の APK(debug・release とも同じ鍵)の SHA-1 は次のとおりです。
+3. 「認証情報」で **OAuth クライアント ID(Android)** を作り、パッケージ名 `su.afk.pfile.vault` と、APK に署名した鍵の **SHA-1** を入れます。`apk/` の APK(debug・release とも同じ鍵)の SHA-1 は次のとおりです。
 
    ```
    35:6E:5D:23:E3:BF:17:16:41:B4:D0:D8:11:78:14:F0:61:5D:AC:E1
@@ -232,7 +232,7 @@ Google ドライブを使うには、Google Cloud でこのアプリを登録す
 ### 制限
 
 - ダウンロードの「取得済み」の判定は、これまでどおりダウンロード記録(台帳)で行います。記録を消すと同じファイルをもう一度ダウンロードしますが、保管庫に同じ名前・大きさのものがあればアップロードはしません。
-- 保管庫の中身は、このアプリが作ったものだけです。ほかの方法で Drive の `Pawchive Vault` に入れたファイルは見えません(`drive.file` の仕様)。
+- 保管庫の中身は、このアプリが作ったものだけです。ほかの方法で Drive の `Pfile vault` に入れたファイルは見えません(`drive.file` の仕様)。
 - オフラインでは、キャッシュにあるファイルしか開けません。
 
 ## 接続先への配慮
@@ -251,7 +251,7 @@ JDK 21 と Android SDK(compileSdk 37、minSdk 27)が必要です。
 
 ```sh
 ./gradlew :app-browse-extract:assembleDebug   # Pawchive Folder の debug APK
-./gradlew :app-vault:assembleDebug            # Pawchive Vault の debug APK(PfileVault-<version>-debug.apk)
+./gradlew :app-vault:assembleDebug            # Pfile vault の debug APK(PfileVault-<version>-debug.apk)
 ./gradlew testDebugUnitTest                   # 単体テスト
 ./gradlew assembleRelease                     # release(署名なし)
 ```

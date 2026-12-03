@@ -60,7 +60,7 @@ data class VaultPlace(val vaultId: String, val rootId: String, val keyFileId: St
 /**
  * The vault: which Google account it is in, its key, and the Drive API to reach it.
  *
- * Drive holds a folder "Pawchive Vault" with the key file (master key sealed
+ * Drive holds a folder "Pfile vault" with the key file (master key sealed
  * with the passphrase) and every file encrypted, names included. This phone
  * holds the master key sealed by the Android Keystore ([LocalKeyStore]).
  */
@@ -361,7 +361,7 @@ class VaultSession @Inject constructor(
 
     companion object {
         /** The folder in the person's Drive: its name is the only thing there in the clear. */
-        const val ROOT_NAME = "Pawchive Vault"
+        const val ROOT_NAME = "Pfile vault"
         const val KEY_FILE_NAME = "vault.key"
 
         const val PROP_ROOT = "pvroot"

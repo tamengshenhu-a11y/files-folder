@@ -22,7 +22,7 @@ import javax.inject.Singleton
  *
  * Every menu worked on paths under the save folder before. The vault keeps
  * those paths, under a root that is not a folder on the phone:
- * "/Pawchive Vault/<creator>/<post>/<file>". Nothing is ever read or written
+ * "/Pfile vault/<creator>/<post>/<file>". Nothing is ever read or written
  * at such a path; [VaultRoot] turns it into the Drive item.
  */
 object VaultPaths {

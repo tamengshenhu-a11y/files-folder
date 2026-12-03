@@ -25,7 +25,7 @@
     <string name="paw_settings_concurrency_hint">最大 5 つ。新しいファイルはおよそ 1 秒に 1 つずつ始まります。ファイルサーバー側から求められている上限です。</string>
     <string name="paw_settings_wifi">Wi-Fi のときだけ</string>
     <string name="paw_settings_folder">フォルダの分け方</string>
-    <string name="paw_settings_location">ダウンロードしたファイルは端末に残さず、必ず暗号化してから Google ドライブの「Pawchive Vault」フォルダへアップロードします。ダウンロード中と送信待ちの間はアプリ専用の非公開フォルダに置き、アップロードが済んだら端末から消します。</string>
+    <string name="paw_settings_location">ダウンロードしたファイルは端末に残さず、必ず暗号化してから Google ドライブの「Pfile vault」フォルダへアップロードします。ダウンロード中と送信待ちの間はアプリ専用の非公開フォルダに置き、アップロードが済んだら端末から消します。</string>
     <string name="paw_settings_grant">すべてのファイルへのアクセスを許可</string>
     <string name="paw_settings_move">残っているファイルを保存先へ移す</string>
     <string name="paw_settings_moved">%1$d 個のファイルを移しました</string>
