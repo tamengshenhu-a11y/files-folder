@@ -114,7 +114,9 @@ fun VaultUploadBar(status: su.afk.kemonos.vault.store.VaultStatus, upload: su.af
                 when {
                     !ready -> "保管庫が開かれていません。ダウンロードしたファイルは端末内の非公開領域で待ち、保管庫を開くと暗号化して Google ドライブへ送ります（${upload.waitingFiles} 件待機中）。"
                     upload.current != null && upload.total > 0 ->
-                        "暗号化して送信中 ${upload.sent * 100 / upload.total}%  ・ 待機 ${upload.waitingFiles} 件"
+                        "暗号化して送信中 ${upload.active} 件 ${upload.sent * 100 / upload.total}%" +
+                            (if (upload.speed > 0) "  ${su.afk.kemonos.vault.ui.formatSize(upload.speed)}/秒" else "") +
+                            "  ・ 待機 ${upload.waitingFiles} 件"
                     else -> "送信待ち ${upload.waitingFiles} 件" + (upload.problem?.let { "（$it）" } ?: "")
                 },
                 style = MaterialTheme.typography.bodySmall.merge(Numeric),

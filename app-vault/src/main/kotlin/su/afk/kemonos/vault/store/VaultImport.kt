@@ -309,11 +309,11 @@ class VaultImporter @Inject constructor(
                     currentCoroutineContext().ensureActive()
                     val waiting = withContext(Dispatchers.IO) { outbox.waiting().second }
                     val need = size.coerceAtLeast(0)
-                    /** The copy, and the encrypted copy made while it goes up. */
-                    val roomOnPhone = tempDir.usableSpace > need * 2 + DISK_MARGIN
+                    /** The copy only: it is encrypted while it is sent, with no second copy. */
+                    val roomOnPhone = tempDir.usableSpace > need + DISK_MARGIN
                     val roomInOutbox = waiting == 0L || waiting + need <= OUTBOX_LIMIT
                     if (roomOnPhone && roomInOutbox) return
-                    if (waiting == 0L) throw ImportStop("端末の空き容量が足りません（${formatSize(need)} のファイルに、その倍と少しの空きが要ります）。")
+                    if (waiting == 0L) throw ImportStop("端末の空き容量が足りません（${formatSize(need)} のファイルに、それと少しの空きが要ります）。")
                     if (!kicked) {
                         uploader.kick()
                         kicked = true

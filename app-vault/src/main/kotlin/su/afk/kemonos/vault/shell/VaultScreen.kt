@@ -472,6 +472,7 @@ private fun ReadyVault(
     onOther: () -> Unit,
 ) {
     Step("保管庫は開いています", "アカウント: ${status.account}\n送信待ち: ${upload.waitingFiles} 件（${formatSize(upload.waitingBytes)}）\nこの起動で送信: ${upload.uploaded} 件" +
+        (if (upload.active > 0) "\n送信中: ${upload.active} 件を同時に・${formatSize(upload.speed)}/秒" else "") +
         (upload.problem?.let { "\n状態: $it" } ?: "")) {
         Button(onClick = vm::uploadNow) { Text("今すぐ送信") }
         OutlinedButton(onClick = vm::refresh, enabled = !syncing) { Text(if (syncing) "読み直し中…" else "ドライブから読み直す") }
@@ -629,7 +630,7 @@ private fun ImportDialog(state: ImportPreviewState, onStart: (Boolean, Boolean) 
                             )
                         }
                         Text(
-                            "取り込みは裏で続きます。送信待ちが 512MB を超えると送信が進むのを待ちながら進め、端末にはファイルの約 2 倍の空きを使います。止まっても「続きから取り込む」で再開できます。",
+                            "取り込みは裏で続きます。送信待ちが 512MB を超えると送信が進むのを待ちながら進め、端末にはファイルと同じだけの空きを使います（暗号化は送りながら行うので、暗号化した写しは作りません）。止まっても「続きから取り込む」で再開できます。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

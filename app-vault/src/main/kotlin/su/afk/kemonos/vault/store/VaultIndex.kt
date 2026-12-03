@@ -61,7 +61,7 @@ class VaultIndex @Inject constructor(
 
     private var writeJob: Job? = null
     private val addedDuringSync = ArrayList<VNode>()
-    private val folderLock = Mutex()
+    private val folderLocks = HashMap<String, Mutex>()
 
     init {
         session.onKeyChanged { scope.launch { loadOrSync() } }
@@ -129,6 +129,40 @@ class VaultIndex @Inject constructor(
         persistSoon()
     }
 
+    private val later = ArrayList<VNode>()
+    private var laterJob: Job? = null
+
+    /**
+     * A file this app just put on Drive, shown together with the others that
+     * arrive within a moment: many uploads at once make one new tree a
+     * fraction of a second, not one each (every new tree is a copy, and the
+     * lists are worked out again for it). [flush] shows them at once.
+     */
+    fun addLater(entry: DriveEntry) {
+        val names = session.nameCipher() ?: return
+        val node = VaultSession.nodeOf(entry, names) ?: return
+        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += node }
+        synchronized(later) {
+            later += node
+            if (later.size >= LATER_MAX) {
+                scope.launch { flush() }
+            } else if (laterJob?.isActive != true) {
+                laterJob = scope.launch {
+                    delay(LATER_MS)
+                    flush()
+                }
+            }
+        }
+    }
+
+    /** Files waiting in [addLater], into the tree now. */
+    suspend fun flush() {
+        val nodes = synchronized(later) { later.toList().also { later.clear() } }
+        if (nodes.isEmpty()) return
+        lock.withLock { _tree.value = _tree.value?.plusAll(nodes) }
+        persistSoon()
+    }
+
     /** Moves an item (and what is in it) to the Drive trash; it can be put back from Drive for 30 days. */
     suspend fun trash(id: String) {
         session.api.trash(id)
@@ -147,23 +181,30 @@ class VaultIndex @Inject constructor(
      * Looks on Drive before making a folder, so a folder another phone made
      * (and this index does not know yet) is used, not doubled.
      */
-    suspend fun ensureFolder(path: List<String>): String = folderLock.withLock {
+    suspend fun ensureFolder(path: List<String>): String {
         val names = session.nameCipher() ?: error("vault not open")
         val place = session.place ?: error("vault not open")
         var at = place.rootId
         for (name in path) {
-            val known = _tree.value?.childrenOf(at)?.firstOrNull { it.folder && it.name == name }
+            val parent = at
+            val known = _tree.value?.childrenOf(parent)?.firstOrNull { it.folder && it.name == name }
             if (known != null) {
                 at = known.id
                 continue
             }
-            val encrypted = names.encrypt(name)
-            val found = session.api.children(at, encrypted).firstOrNull { it.isFolder }
-            val entry = found ?: session.api.createFolder(encrypted, at, session.propertiesFor(folder = true))
-            add(entry)
-            at = entry.id
+            /** One lock per folder to make: different folders are made at the same time, one folder only once. */
+            val lock = synchronized(folderLocks) { folderLocks.getOrPut("$parent/$name") { Mutex() } }
+            at = lock.withLock {
+                _tree.value?.childrenOf(parent)?.firstOrNull { it.folder && it.name == name }?.id ?: run {
+                    val encrypted = names.encrypt(name)
+                    val found = session.api.children(parent, encrypted).firstOrNull { it.isFolder }
+                    val entry = found ?: session.api.createFolder(encrypted, parent, session.propertiesFor(folder = true))
+                    add(entry)
+                    entry.id
+                }
+            }
         }
-        at
+        return at
     }
 
     private fun persistSoon(syncedAt: Long? = null) {
@@ -191,6 +232,8 @@ class VaultIndex @Inject constructor(
     private companion object {
         const val PURPOSE = "index"
         const val WRITE_DELAY_MS = 1_500L
+        const val LATER_MS = 400L
+        const val LATER_MAX = 64
         /** A day: changes from another phone show up by then even without a pull. */
         const val STALE_MS = 24 * 60 * 60_000L
     }

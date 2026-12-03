@@ -678,7 +678,8 @@ private fun VaultBanners(state: BrowseState) {
         Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Text(
-                    "暗号化してアップロード中: ${upload.current.substringAfterLast('/')}",
+                    (if (upload.active > 1) "暗号化して ${upload.active} 件を同時にアップロード中" else "暗号化してアップロード中: ${upload.current.substringAfterLast('/')}") +
+                        (if (upload.speed > 0) "（${su.afk.kemonos.vault.ui.formatSize(upload.speed)}/秒）" else ""),
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.MiddleEllipsis,

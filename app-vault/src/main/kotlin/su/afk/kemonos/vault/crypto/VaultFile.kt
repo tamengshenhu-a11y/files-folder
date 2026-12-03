@@ -159,35 +159,7 @@ class VaultEncryptor(private val master: MasterKey) {
         output: OutputStream,
         segment: Int = VaultFormat.DEFAULT_SEGMENT,
         progress: (Long) -> Unit = {},
-    ): Long {
-        val salt = Primitives.randomBytes(VaultFormat.SALT_BYTES)
-        val prefix = Primitives.randomBytes(VaultFormat.PREFIX_BYTES)
-        val keys = VaultFormat.FileKeys(master, salt)
-        val metaPlain = VaultFormat.metaPlain(meta, thumbnail)
-        val metaLength = metaPlain.size + Primitives.TAG_BYTES
-        val header = VaultFormat.Header.build(VaultFormat.flagsFor(thumbnail), segment, plainSize, salt, prefix, metaLength)
-        val sealedMeta = Primitives.seal(keys.meta, ByteArray(Primitives.NONCE_BYTES), metaPlain, header)
-        output.write(header)
-        output.write(sealedMeta)
-        var written = (header.size + sealedMeta.size).toLong()
-
-        val count = VaultFormat.segmentCount(plainSize, segment)
-        val buffer = ByteArray(segment)
-        var done = 0L
-        for (index in 0 until count) {
-            val want = minOf(segment.toLong(), plainSize - done).toInt()
-            readFully(input, buffer, want)
-            val last = index == count - 1
-            val cipher = Primitives.gcm(Cipher.ENCRYPT_MODE, keys.content, VaultFormat.contentNonce(prefix, index, last))
-            val sealed = cipher.doFinal(buffer, 0, want)
-            output.write(sealed)
-            written += sealed.size
-            done += want
-            progress(done)
-        }
-        if (input.read() != -1) throw IOException("the file grew while it was being encrypted")
-        return written
-    }
+    ): Long = SealedPlan.create(master, meta, thumbnail, plainSize, segment).writeAll(input, output, progress)
 
     fun encryptFile(
         source: File,
@@ -211,14 +183,6 @@ class VaultEncryptor(private val master: MasterKey) {
         return out.toByteArray()
     }
 
-    private fun readFully(input: InputStream, buffer: ByteArray, length: Int) {
-        var read = 0
-        while (read < length) {
-            val n = input.read(buffer, read, length - read)
-            if (n < 0) throw EOFException("the file shrank while it was being encrypted")
-            read += n
-        }
-    }
 }
 
 /** Bytes that can be read at any position: a local copy, or ranges asked of Drive. */

@@ -1,0 +1,132 @@
+package su.afk.kemonos.vault.drive
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import su.afk.kemonos.vault.crypto.MasterKey
+import su.afk.kemonos.vault.crypto.SealedPlan
+import java.io.File
+
+/**
+ * What an upload keeps between runs of the app, by the file's tag: the
+ * session Drive gave it, the id it will have, and its plan's head (so the
+ * bytes sent after a restart are the same as before).
+ */
+interface TransferMemory {
+    fun session(tag: String): String?
+    fun setSession(tag: String, url: String)
+    fun dropSession(tag: String)
+    fun id(tag: String): String?
+    fun setId(tag: String, id: String)
+    fun head(tag: String): ByteArray?
+    fun setHead(tag: String, head: ByteArray)
+
+    /** The file went up (or is not needed): nothing of it is kept. */
+    fun forget(tag: String)
+}
+
+/**
+ * Puts one encrypted file on Drive the quickest way its size allows:
+ *
+ * - up to [smallLimit] encrypted bytes: metadata and content in one request;
+ * - larger: a resumable session, and the whole rest of the file in one
+ *   request, so the stream never waits for an answer in the middle; a cut
+ *   goes on from the byte Drive has.
+ *
+ * Each file gets an id made ahead ([VaultDriveApi.generateIds], fetched a
+ * batch at a time), so a request sent again after a lost answer, or after the
+ * app was closed, finds the file made the first time instead of making a
+ * second one.
+ *
+ * Nothing here waits or holds back between files: how many go at once is the
+ * caller's choice.
+ */
+class VaultTransfer(
+    private val api: VaultDriveApi,
+    private val memory: TransferMemory,
+    private val smallLimit: Long = SMALL_LIMIT,
+    /** Only to measure the old way in tests: bytes per request of a resumable upload. */
+    private val chunk: Long = Long.MAX_VALUE,
+    private val useIds: Boolean = true,
+) {
+    private val ids = ArrayDeque<String>()
+    private val idLock = Mutex()
+    @Volatile private var idsRefused = false
+
+    /** A fresh id for a new file; null when Drive will not make them (the file is made without one). */
+    private suspend fun nextId(): String? {
+        if (!useIds || idsRefused) return null
+        return idLock.withLock {
+            if (ids.isEmpty()) {
+                runCatching { api.generateIds(ID_BATCH) }
+                    .onSuccess { ids.addAll(it) }
+                    .onFailure { if (it is DriveHttpException && !it.retryable) idsRefused = true }
+            }
+            ids.removeFirstOrNull()
+        }
+    }
+
+    /**
+     * The plan for [tag]: the one kept from an earlier start when it is for
+     * this file still ([plainSize], [name]), else a new one from [make]. A
+     * session started with other bytes cannot go on, so it is dropped then.
+     */
+    suspend fun prepare(tag: String, master: MasterKey, plainSize: Long, name: String, make: suspend () -> SealedPlan): SealedPlan {
+        memory.head(tag)?.let { head ->
+            val kept = runCatching { SealedPlan.of(master, head) }.getOrNull()
+            if (kept != null && kept.plainSize == plainSize && kept.meta.name == name) return kept
+        }
+        memory.dropSession(tag)
+        val plan = make()
+        if (plan.cipherSize > smallLimit) memory.setHead(tag, plan.head)
+        return plan
+    }
+
+    /**
+     * Sends [plain] encrypted by [plan] into [parent] as [encryptedName].
+     * [sent] gets the encrypted bytes Drive has (or is being sent) so far.
+     */
+    suspend fun send(
+        tag: String,
+        plan: SealedPlan,
+        plain: File,
+        encryptedName: String,
+        parent: String,
+        properties: Map<String, String>,
+        modified: Long?,
+        sent: (Long) -> Unit = {},
+    ): DriveEntry {
+        val upload = EncryptedUpload.of(plan, plain)
+        val keptId = memory.id(tag)
+        val id = keptId ?: nextId()?.also { memory.setId(tag, it) }
+
+        if (upload.length <= smallLimit) {
+            return api.uploadSmall(upload, encryptedName, parent, properties, modified, id, sent)
+        }
+
+        var session = memory.session(tag)
+        var from: Long? = null
+        if (session == null) {
+            /** After a restart the file may already be there, made by a session whose answer was lost. */
+            if (keptId != null) api.existing(keptId)?.let { return it }
+            session = api.startUpload(upload, encryptedName, parent, properties, modified, id)
+            memory.setSession(tag, session)
+            from = 0
+        }
+        var state = api.sendResumable(session, upload, from, sent, chunk)
+        if (state is UploadState.Expired) {
+            /** The session ran out (about a week) or Drive dropped it: the same bytes go again in a new one. */
+            memory.dropSession(tag)
+            if (id != null) api.existing(id)?.let { return it }
+            session = api.startUpload(upload, encryptedName, parent, properties, modified, id)
+            memory.setSession(tag, session)
+            state = api.sendResumable(session, upload, 0, sent, chunk)
+        }
+        return (state as? UploadState.Done)?.entry ?: throw DriveHttpException(0, null, "upload session lost")
+    }
+
+    companion object {
+        /** Encrypted size up to which a file goes in one request (Drive's limit for multipart uploads). */
+        const val SMALL_LIMIT = 5L * 1024 * 1024
+        private const val ID_BATCH = 200
+    }
+}

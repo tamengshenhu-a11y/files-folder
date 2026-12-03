@@ -100,9 +100,30 @@ class VaultSession @Inject constructor(
             return VaultPlace(vault, root, key)
         }
 
+    /**
+     * The last token, kept for the requests that follow: asking Play services
+     * is a round trip to another process, and uploads at full speed make many
+     * requests a second. Google's tokens last an hour; a refused one is
+     * dropped at once ([DriveAuth.invalidate]) and the next request asks anew.
+     */
+    private class KeptToken(val email: String, val token: String, val at: Long)
+
+    @Volatile private var kept: KeptToken? = null
+    private val tokenLock = kotlinx.coroutines.sync.Mutex()
+
     private val auth = object : DriveAuth {
         override suspend fun token(): String {
             val email = account ?: throw DriveAuthException("no account")
+            fresh(email)?.let { return it }
+            return tokenLock.withLock {
+                fresh(email) ?: ask(email).also { kept = KeptToken(email, it, System.currentTimeMillis()) }
+            }
+        }
+
+        private fun fresh(email: String): String? =
+            kept?.takeIf { it.email == email && System.currentTimeMillis() - it.at < TOKEN_KEEP_MS }?.token
+
+        private suspend fun ask(email: String): String {
             return when (val result = tokens.authorize(email, GoogleDriveTokens.DRIVE_FILE)) {
                 is DriveAuthorization.Granted -> result.token
                 is DriveAuthorization.NeedsScreen -> {
@@ -141,7 +162,10 @@ class VaultSession @Inject constructor(
             }
         }
 
-        override suspend fun invalidate(token: String) = tokens.invalidate(token)
+        override suspend fun invalidate(token: String) {
+            if (kept?.token == token) kept = null
+            tokens.invalidate(token)
+        }
     }
 
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -216,6 +240,7 @@ class VaultSession @Inject constructor(
     fun setAccount(email: String) {
         if (email == account && _status.value !is VaultStatus.NoAccount) return
         prefs.edit().clear().putString(KEY_ACCOUNT, email).commit()
+        kept = null
         forgetKey()
         _status.value = VaultStatus.Checking(email)
     }
@@ -362,6 +387,8 @@ class VaultSession @Inject constructor(
     companion object {
         /** The folder in the person's Drive: its name is the only thing there in the clear. */
         const val ROOT_NAME = "Pfile vault"
+        /** Less than a token's hour, so one is not used just as it runs out. */
+        private const val TOKEN_KEEP_MS = 45 * 60_000L
         const val KEY_FILE_NAME = "vault.key"
 
         const val PROP_ROOT = "pvroot"

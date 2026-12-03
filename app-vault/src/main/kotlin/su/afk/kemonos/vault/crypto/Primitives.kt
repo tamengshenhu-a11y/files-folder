@@ -18,7 +18,7 @@ internal object Primitives {
     const val KEY_BYTES = 32
     const val NONCE_BYTES = 12
     const val TAG_BYTES = 16
-    private const val TAG_BITS = TAG_BYTES * 8
+    const val TAG_BITS = TAG_BYTES * 8
 
     val random: SecureRandom by lazy { SecureRandom() }
 
