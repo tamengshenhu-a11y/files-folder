@@ -537,9 +537,10 @@ private fun ReadyVault(
     Step(
         "端末内のキャッシュ",
         "表示のために取得した暗号化ファイルを端末に残します（暗号化されたまま。表示時にメモリ上で復号）。" +
+            "端末の空きが 2 GB を切らない範囲で使います。" +
             "\n使用中: ${formatSize(cacheUsed)} / 上限 ${formatSize(vm.cacheLimit)}",
     ) {
-        listOf(512L, 1024L, 4096L).forEach { mb ->
+        listOf(1024L, 4096L, 16384L, 32768L).forEach { mb ->
             TextButton(onClick = { vm.setCacheLimit(mb * 1024 * 1024) }) { Text(if (mb >= 1024) "${mb / 1024}GB" else "${mb}MB") }
         }
         TextButton(onClick = vm::clearCache) { Text("消す") }

@@ -73,6 +73,16 @@ class AppDownloadStaging @Inject constructor(
      * queue stood still whenever the app left the screen.
      */
     override fun transfersInProcess(): Boolean = true
+
+    /**
+     * A download outside a queue: the transfer job (Android 14+, asked for
+     * while the app is on the screen) keeps the app going in the background
+     * until it is done and sent ([su.afk.kemonos.vault.store.TransferJobService]).
+     * Without it, Android 15+ cuts the network of an app in the background.
+     */
+    override fun startedOutsideQueue() {
+        su.afk.kemonos.vault.store.TransferJobs.offer(context, estimatedBytes = 0)
+    }
 }
 
 /**

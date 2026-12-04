@@ -908,6 +908,7 @@ class VaultUploader @Inject constructor(
 
     /** Thumbnails and archive checks read whole pictures: a few at a time, beside the sending. */
     private val preparing = Semaphore(PREPARE)
+    private val preparingHot = Semaphore(1)
 
     private suspend fun uploadOne(file: File, watch: Watch) {
         val key = session.key() ?: throw IllegalStateException("vault locked")
@@ -978,12 +979,20 @@ class VaultUploader @Inject constructor(
     private suspend fun planFor(file: File, name: String, plainSize: Long, modified: Long): SealedPlan {
         val key = session.key() ?: throw IllegalStateException("vault locked")
         return preparing.withPermit {
-            val thumb = Thumbs.of(context, file)
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionOf(name))
-            val locked = if (su.afk.kemonos.vault.extract.Unpacker.typeOf(file) != null) {
-                runCatching { su.afk.kemonos.vault.extract.Unpacker.isEncrypted(file) }.getOrNull()
-            } else null
-            SealedPlan.create(key, VaultMeta(name, plainSize, modified, mime, locked), thumb, plainSize)
+            /** A warm phone (a game, say) gets one picture made at a time, not [PREPARE]. */
+            val gate = if (DeviceLoad.hot(context)) preparingHot else null
+            gate?.acquire()
+            try {
+                /** Thumbs decodes at background priority itself. */
+                val thumb = Thumbs.of(context, file)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionOf(name))
+                val locked = if (su.afk.kemonos.vault.extract.Unpacker.typeOf(file) != null) {
+                    runCatching { su.afk.kemonos.vault.extract.Unpacker.isEncrypted(file) }.getOrNull()
+                } else null
+                SealedPlan.create(key, VaultMeta(name, plainSize, modified, mime, locked), thumb, plainSize)
+            } finally {
+                gate?.release()
+            }
         }
     }
 
@@ -1342,7 +1351,7 @@ class VaultUploadWorker @AssistedInject constructor(
              */
             val end = uploader.runPasses(byJob = false) { progress ->
                 val now = System.currentTimeMillis()
-                if (foreground && now - lastShown > 1_000) {
+                if (foreground && now - lastShown > DeviceLoad.notificationGapMs(TransferJobs.visible)) {
                     lastShown = now
                     show(progress)
                 }

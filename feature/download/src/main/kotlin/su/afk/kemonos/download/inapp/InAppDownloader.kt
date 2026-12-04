@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -97,6 +98,9 @@ internal class InAppDownloader @Inject constructor(
 
     fun isInApp(id: Long): Boolean = id >= ID_BASE
 
+    /** A download of this downloader runs now (or waits for the network or its turn). */
+    fun running(): Boolean = jobs.values.any { it.isActive }
+
     /** null: no resolver bound. */
     private fun resolverHandles(url: String): Boolean? = sources.orElse(null)?.handles(url)
 
@@ -107,7 +111,14 @@ internal class InAppDownloader @Inject constructor(
      * Ставит файл и сразу начинает качать: место и очередь к серверу уже
      * выстояны ([su.afk.kemonos.download.util.DownloadUtil.awaitDownloadSlot]).
      */
-    suspend fun enqueue(url: String, destination: File, title: String, wifiOnly: Boolean): Long = withContext(dispatchers.io) {
+    suspend fun enqueue(
+        url: String,
+        destination: File,
+        title: String,
+        wifiOnly: Boolean,
+        /** false: nobody waited for a turn at the source for this one; it waits its own. */
+        turnTaken: Boolean = true,
+    ): Long = withContext(dispatchers.io) {
         ensureLoaded()
         val id = nextId()
         val row = InAppRow(
@@ -120,7 +131,7 @@ internal class InAppDownloader @Inject constructor(
         )
         rows[id] = row
         synchronized(log) { log.added(row) }
-        start(id, turnTaken = true)
+        start(id, turnTaken = turnTaken)
         id
     }
 
@@ -133,6 +144,20 @@ internal class InAppDownloader @Inject constructor(
      */
     suspend fun resume(ids: Collection<Long>): Int = withContext(dispatchers.io) {
         ensureLoaded()
+        /** A queue and the app's start may both resume the same row: one at a time, so it starts once. */
+        resumeGate.withLock { resumeLocked(ids) }
+    }
+
+    /**
+     * Every download of this downloader the last process left unfinished:
+     * single downloads and restarts have no queue to resume them.
+     */
+    suspend fun resumeAll(): Int = withContext(dispatchers.io) {
+        ensureLoaded()
+        resumeGate.withLock { resumeLocked(rows.values.filter { !it.isFinal }.map { it.id }) }
+    }
+
+    private fun resumeLocked(ids: Collection<Long>): Int {
         var resumed = 0
         ids.filter(::isInApp).forEach { id ->
             val row = rows[id] ?: return@forEach
@@ -141,8 +166,10 @@ internal class InAppDownloader @Inject constructor(
             start(id, turnTaken = false)
             resumed++
         }
-        resumed
+        return resumed
     }
+
+    private val resumeGate = kotlinx.coroutines.sync.Mutex()
 
     /**
      * Снимает загрузку, как `DownloadManager.remove`: недокачанное удаляется,

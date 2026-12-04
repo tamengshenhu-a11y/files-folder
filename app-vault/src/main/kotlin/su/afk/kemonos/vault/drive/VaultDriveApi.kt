@@ -23,6 +23,7 @@ import okhttp3.Response
 import okio.BufferedSink
 import su.afk.kemonos.vault.crypto.PackPlan
 import su.afk.kemonos.vault.crypto.SealedPlan
+import su.afk.kemonos.vault.store.DeviceLoad
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -673,7 +674,8 @@ class VaultDriveApi(
         override fun contentLength() = until - from
         /** Never sent again by OkHttp on its own: after a cut, Drive is asked how far it got first. */
         override fun isOneShot() = true
-        override fun writeTo(sink: BufferedSink) {
+        /** Encrypting as it goes, at background priority: the phone's other work (a game) goes first ([DeviceLoad]). */
+        override fun writeTo(sink: BufferedSink): Unit = DeviceLoad.lowPriority {
             var at = from
             upload.writeRange(from, until, sink.outputStream()) { n ->
                 at += n
@@ -700,7 +702,7 @@ class VaultDriveApi(
         override fun contentLength() = before.size + upload.length + after.size
         /** Sent again only by [uploadSmall], which first looks whether the file was made. */
         override fun isOneShot() = true
-        override fun writeTo(sink: BufferedSink) {
+        override fun writeTo(sink: BufferedSink): Unit = DeviceLoad.lowPriority {
             sink.write(before)
             var done = 0L
             upload.writeRange(0, upload.length, sink.outputStream()) { n ->
@@ -708,6 +710,7 @@ class VaultDriveApi(
                 sent(done)
             }
             sink.write(after)
+            Unit
         }
     }
 

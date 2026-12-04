@@ -22,4 +22,12 @@ interface IDownloadStaging {
      * встаёт; свой качает, пока воркер на переднем плане. false — как было.
      */
     fun transfersInProcess(): Boolean = false
+
+    /**
+     * A file outside any queue (one download, a restart from the list, a
+     * creator's posts) went to the app's own downloader, because the system
+     * one cannot write into [root]. The app keeps itself running for it in
+     * the background ([IDownloadUtil.appDownloadsRunning]): no queue worker does.
+     */
+    fun startedOutsideQueue() {}
 }

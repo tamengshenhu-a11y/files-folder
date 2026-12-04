@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only. DUMP is held by adb shell and the system, never by ordinary apps. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Cleartext for the test server on the PC (adb reverse to 127.0.0.1); release builds keep the default. -->
+    <application android:usesCleartextTraffic="true">
+        <receiver
+            android:name="su.afk.kemonos.vault.debug.DebugVaultReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

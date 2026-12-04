@@ -35,6 +35,20 @@ private const val MAX_CREATOR_LEN = 50
 private const val MAX_SERVICE_LEN = 40
 private const val SLOT_POLL_MS = 400L
 
+/**
+ * Whether the system downloader may write at [target]: not inside the app's
+ * internal storage ([appDataDir], /data/data/<package> or /data/user/N/<package>)
+ * nor anywhere else under /data.
+ */
+internal fun systemDownloaderCanWrite(target: String, appDataDir: String): Boolean {
+    val path = target.replace('\\', '/')
+    val data = appDataDir.replace('\\', '/').trimEnd('/')
+    return !(path == data || path.startsWith("$data/")) && !path.startsWith("/data/")
+}
+
+/** At most this many turns at the source wait for the in-app downloads of callers that took them. */
+private const val MAX_TURNS_GIVEN = 2
+
 /** Сколько заданий держим у загрузчика сверх качающихся. */
 private const val MAX_OUTSTANDING = 25
 
@@ -136,7 +150,11 @@ internal class DownloadUtil @Inject constructor(
                  * постановка — вторая очередь, перезапуск из списка. Без этой
                  * проверки обе проходили бы в одно и то же место.
                  */
-                if (hasRoom(cap, ignoreHeldBack)) break
+                if (hasRoom(cap, ignoreHeldBack)) {
+                    /** The next in-app download of a caller that waited here asks the server without a second wait ([takeGivenTurn]). */
+                    turnsGiven.updateAndGet { minOf(it + 1, MAX_TURNS_GIVEN) }
+                    break
+                }
             }
 
             /**
@@ -158,6 +176,27 @@ internal class DownloadUtil @Inject constructor(
             delay(SLOT_POLL_MS)
             waitedMs += SLOT_POLL_MS
         }
+    }
+
+    /**
+     * Turns at the source that [awaitSlot] gave out and no in-app download has
+     * used yet. Capped: a caller that waited and then gave up must not let
+     * several later downloads skip their wait.
+     */
+    private val turnsGiven = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** true: a caller waited for its slot (and its turn at the source) just before this download. */
+    private fun takeGivenTurn(): Boolean = turnsGiven.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0
+
+    /**
+     * Whether the system downloader may write into [root]. It writes only to
+     * shared storage and to the app's folder there (Android/data/<package>);
+     * the app's internal storage (/data/data/<package>/…) it refuses with
+     * "Unsupported path".
+     */
+    private fun systemCanWrite(root: File): Boolean {
+        val target = runCatching { root.canonicalFile }.getOrDefault(root.absoluteFile)
+        return systemDownloaderCanWrite(target.path, context.dataDir.canonicalPath)
     }
 
     /**
@@ -329,6 +368,21 @@ internal class DownloadUtil @Inject constructor(
             return enqueueInApp(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
                 ?: error("this build cannot fetch $url")
         }
+        /**
+         * The app keeps downloads in its internal storage (Pfile vault), where
+         * the system downloader cannot write: single downloads, restarts from
+         * the list and a creator's posts go through the app's own downloader,
+         * like the queue's files.
+         */
+        staging.orElse(null)?.takeIf { s -> !systemCanWrite(s.root()) }?.let { s ->
+            val id = enqueueInApp(
+                url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName,
+                stagingRoot = s.root(),
+                turnTaken = takeGivenTurn(),
+            )!!
+            s.startedOutsideQueue()
+            return id
+        }
         val settings = uiSetting.prefs.first()
 
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -430,8 +484,11 @@ internal class DownloadUtil @Inject constructor(
         postPublished: String?,
         fileIndex: Int,
         overrideName: String?,
-    ): Long = enqueueInApp(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
-        ?: enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
+    ): Long = enqueueInApp(
+        url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName,
+        /** The turn its [awaitQueueSlot] took is this one's. */
+        turnTaken = true.also { takeGivenTurn() },
+    ) ?: enqueueSystemDownload(url, fileName, service, creatorName, postId, postTitle, postIndex, postPublished, fileIndex, overrideName)
 
     /** Своим загрузчиком во временную папку; null — эта сборка сама не качает. */
     private suspend fun enqueueInApp(
@@ -445,8 +502,11 @@ internal class DownloadUtil @Inject constructor(
         postPublished: String?,
         fileIndex: Int,
         overrideName: String?,
+        stagingRoot: File? = staging.orElse(null)?.takeIf { it.transfersInProcess() }?.root(),
+        /** The queue waits for its slot ([awaitQueueSlot]) right before, and with it for its turn at the source. */
+        turnTaken: Boolean = true,
     ): Long? {
-        val stagingRoot = staging.orElse(null)?.takeIf { it.transfersInProcess() }?.root() ?: return null
+        if (stagingRoot == null) return null
         val settings = uiSetting.prefs.first()
         val resolvedFileName = overrideName?.takeIf { it.isNotBlank() } ?: DownloadFileName.build(
             postIndex = postIndex,
@@ -474,6 +534,7 @@ internal class DownloadUtil @Inject constructor(
             destination = target,
             title = resolvedFileName,
             wifiOnly = settings.downloadWifiOnly,
+            turnTaken = turnTaken,
         )
         /** Время — раньше номера: кто увидел новый номер, видит и его время. */
         lastHandedAtMs = System.currentTimeMillis()
@@ -495,6 +556,10 @@ internal class DownloadUtil @Inject constructor(
     }
 
     override suspend fun resumeInterrupted(ids: Collection<Long>): Int = inApp.resume(ids)
+
+    override suspend fun resumeAllInterrupted(): Int = inApp.resumeAll()
+
+    override fun appDownloadsRunning(): Boolean = inApp.running()
 
     override suspend fun isAlreadyOnDisk(
         url: String,

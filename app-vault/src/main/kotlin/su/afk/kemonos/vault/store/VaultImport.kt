@@ -813,7 +813,7 @@ class VaultImportWorker @AssistedInject constructor(
         try {
             importer.runPending { progress ->
                 val now = System.currentTimeMillis()
-                if (foreground && now - lastShown > 1_000) {
+                if (foreground && now - lastShown > DeviceLoad.notificationGapMs(TransferJobs.visible)) {
                     lastShown = now
                     show(progress)
                 }

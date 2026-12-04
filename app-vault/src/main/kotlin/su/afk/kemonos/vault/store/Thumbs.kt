@@ -23,15 +23,18 @@ object Thumbs {
     suspend fun of(context: Context, file: File): ByteArray? = runCatching {
         val family = FormatFamily.of(extensionOf(file.name))
         val bitmap = when {
-            family == FormatFamily.IMAGE || family == FormatFamily.GIF -> picture(file)
-            family == FormatFamily.VIDEO -> frame(file)
+            /** At background priority: decoding is the heaviest CPU work of sending ([DeviceLoad]). */
+            family == FormatFamily.IMAGE || family == FormatFamily.GIF -> DeviceLoad.lowPriority { picture(file) }
+            family == FormatFamily.VIDEO -> DeviceLoad.lowPriority { frame(file) }
             LayerFiles.isLayeredName(file.name) -> LayerThumbs.load(context, file)?.let { scaled(it, recycle = false) }
             else -> null
         } ?: return null
-        ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
-            bitmap.recycle()
-            out.toByteArray()
+        DeviceLoad.lowPriority {
+            ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                bitmap.recycle()
+                out.toByteArray()
+            }
         }
     }.getOrNull()
 
@@ -41,6 +44,10 @@ object Thumbs {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= SIZE) sample *= 2
+        /**
+         * ARGB, not RGB_565: measured (12 MP JPEG) the same CPU time, while
+         * 565 banded gradients and made the small picture 18 % larger.
+         */
         val decoded = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
         return scaled(decoded, recycle = true)
     }
@@ -49,7 +56,14 @@ object Thumbs {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.path)
-            val frame = retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            /**
+             * Scaled by the decoder (Android 8.1+): a 4K frame is never made
+             * whole only to be shrunk to [SIZE].
+             */
+            val frame = runCatching {
+                retriever.getScaledFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, SIZE, SIZE)
+            }.getOrNull()
+                ?: retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.frameAtTime
                 ?: return null
             scaled(frame, recycle = true)

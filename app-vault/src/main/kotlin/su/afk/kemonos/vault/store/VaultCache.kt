@@ -3,7 +3,13 @@ package su.afk.kemonos.vault.store
 import android.content.Context
 import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +55,21 @@ class VaultCache @Inject constructor(
     private val headsDir = File(context.cacheDir, "vault-heads").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("vault_cache", Context.MODE_PRIVATE)
 
-    private val heads = object : LruCache<String, VaultHead>(HEAD_MEMORY) {}
+    /**
+     * Heads in memory, counted in bytes (mostly their small pictures), not
+     * in files: a folder of large pictures and one of tiny ones both stay
+     * within the same memory, and that much is kept however many there are.
+     */
+    private val heads = object : LruCache<String, VaultHead>(HEAD_MEMORY) {
+        override fun sizeOf(key: String, value: VaultHead): Int = HEAD_OVERHEAD + (value.thumbnail?.size ?: 0)
+    }
+
+    /** Bytes on disk, counted once and kept up to date: no folder is listed for each fetch, however many files are kept. */
+    private val filesTally = Tally(filesDir) { !it.name.endsWith(".part") }
+    private val headsTally = Tally(headsDir) { true }
+
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var prefetchJob: Job? = null
     /** Locks by id, taken out again when no one holds them, so the maps stay small however long the app runs. */
     private val headLocks = Locks()
     private val fileLocks = Locks()
@@ -89,8 +109,47 @@ class VaultCache @Inject constructor(
      * pictures show with no read from Drive.
      */
     fun putHeads(packId: String, heads: List<ByteArray>) {
-        heads.forEachIndexed { i, bytes -> runCatching { File(headsDir, VaultPack.memberId(packId, i)).writeBytes(bytes) } }
+        heads.forEachIndexed { i, bytes -> keepHead(File(headsDir, VaultPack.memberId(packId, i)), bytes) }
         trimHeads()
+    }
+
+    /** Writes a head to disk and counts it. */
+    private fun keepHead(file: File, bytes: ByteArray) {
+        val before = if (file.isFile) file.length() else 0L
+        if (runCatching { file.writeBytes(bytes) }.isSuccess) headsTally.add(bytes.size - before)
+    }
+
+    /**
+     * The heads of [ids] (in this order: the first are shown first) fetched
+     * to disk ahead, a few at a time, so the list's pictures are there before
+     * they are scrolled to. Members of one pack come in one read. A new call
+     * replaces the one before (the person opened another folder).
+     */
+    fun prefetchHeads(ids: List<String>) {
+        prefetchJob?.cancel()
+        if (session.key() == null || ids.isEmpty()) return
+        prefetchJob = prefetchScope.launch {
+            val queue = java.util.concurrent.ConcurrentLinkedQueue(ids.take(PREFETCH_MAX).distinct())
+            coroutineScope {
+                repeat(PREFETCH_PARALLEL) {
+                    launch {
+                        while (isActive) {
+                            val id = queue.poll() ?: break
+                            runCatching { warm(id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** [id]'s head on disk (not in memory: a long folder would push out what is on the screen). */
+    private suspend fun warm(id: String) {
+        if (heads.get(id) != null || File(headsDir, id).isFile) return
+        val lockId = VaultPack.splitId(id)?.first ?: id
+        headLocks.with(lockId) {
+            if (!File(headsDir, id).isFile) headBytes(id)
+        }
     }
 
     @Volatile private var headsTrimmedAt = 0L
@@ -101,16 +160,22 @@ class VaultCache @Inject constructor(
      * Looked at most once a minute.
      */
     private fun trimHeads() {
+        /** The count says whether there is anything to do: the folder is listed only then. */
+        if (headsTally.total() <= HEADS_LIMIT) return
         val now = System.currentTimeMillis()
         if (now - headsTrimmedAt < 60_000) return
         headsTrimmedAt = now
         val files = headsDir.listFiles().orEmpty().filter { it.isFile }
         var total = files.sumOf { it.length() }
+        headsTally.set(total)
         if (total <= HEADS_LIMIT) return
         files.sortedBy { it.lastModified() }.forEach { file ->
             if (total <= HEADS_LIMIT * 3 / 4) return
-            total -= file.length()
-            file.delete()
+            val length = file.length()
+            if (file.delete()) {
+                total -= length
+                headsTally.add(-length)
+            }
         }
     }
 
@@ -132,7 +197,7 @@ class VaultCache @Inject constructor(
             if (first.size >= need) first.copyOf(need)
             else runCatching { session.api.readRange(id, 0, need.toLong() - 1) }.getOrNull() ?: return null
         }
-        runCatching { onDisk.writeBytes(bytes) }
+        keepHead(onDisk, bytes)
         trimHeads()
         return bytes
     }
@@ -149,7 +214,7 @@ class VaultCache @Inject constructor(
         if (end - start > HEADS_READ_MAX) {
             val from = pack.headStart(member)
             return runCatching { session.api.readRange(packId, from, from + pack.members[member].headLength - 1) }.getOrNull()
-                ?.also { runCatching { File(headsDir, VaultPack.memberId(packId, member)).writeBytes(it) } }
+                ?.also { keepHead(File(headsDir, VaultPack.memberId(packId, member)), it) }
         }
         val all = runCatching { session.api.readRange(packId, start, end - 1) }.getOrNull() ?: return null
         if (all.size.toLong() != end - start) return null
@@ -159,7 +224,7 @@ class VaultCache @Inject constructor(
             val bytes = all.copyOfRange(at, at + pack.members[i].headLength)
             if (i == member) mine = bytes
             val file = File(headsDir, VaultPack.memberId(packId, i))
-            if (!file.isFile) runCatching { file.writeBytes(bytes) }
+            if (!file.isFile) keepHead(file, bytes)
         }
         trimHeads()
         return mine
@@ -193,6 +258,7 @@ class VaultCache @Inject constructor(
                     _fetching.update { it - id }
                 }
                 if (!part.renameTo(target)) throw IOException("cannot keep the download")
+                filesTally.add(target.length())
                 trim(keep = id)
                 target
             }
@@ -276,25 +342,62 @@ class VaultCache @Inject constructor(
         }
     }
 
-    fun usedBytes(): Long = filesDir.listFiles().orEmpty().sumOf { it.length() } + headsDir.listFiles().orEmpty().sumOf { it.length() }
+    fun usedBytes(): Long = filesTally.total() + headsTally.total()
 
-    /** Oldest used copies go until the rest fit under the limit. */
+    /**
+     * The limit in effect: the one chosen, but never so much that the phone
+     * is left with less than [KEEP_FREE] (a larger cache must not fill it).
+     */
+    private fun effectiveLimit(used: Long): Long {
+        val free = runCatching { filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE / 4)
+        return minOf(limitBytes, maxOf(MIN_LIMIT, used + free - KEEP_FREE))
+    }
+
+    /** Oldest used copies go until the rest fit under the limit (a little under: not again at the next fetch). */
     fun trim(keep: String? = null) {
+        val counted = filesTally.total()
+        val limit = effectiveLimit(counted)
+        if (counted <= limit) return
         val files = filesDir.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".part") }
         var total = files.sumOf { it.length() }
-        val limit = limitBytes
+        filesTally.set(total)
         if (total <= limit) return
+        val goal = limit - limit / 20
         files.filter { it.name != keep }.sortedBy { it.lastModified() }.forEach { file ->
-            if (total <= limit) return
-            total -= file.length()
-            file.delete()
+            if (total <= goal) return
+            val length = file.length()
+            if (file.delete()) {
+                total -= length
+                filesTally.add(-length)
+            }
         }
     }
 
     fun forget(id: String) {
-        File(filesDir, id).delete()
-        File(headsDir, id).delete()
+        File(filesDir, id).let { f -> val n = f.length(); if (f.delete()) filesTally.add(-n) }
+        File(headsDir, id).let { f -> val n = f.length(); if (f.delete()) headsTally.add(-n) }
         heads.remove(id)
+    }
+
+    /** Bytes of the files in a folder: listed once, then kept up to date by each write and delete. */
+    private class Tally(private val dir: File, private val counts: (File) -> Boolean) {
+        private var bytes = -1L
+
+        @Synchronized
+        fun total(): Long {
+            if (bytes < 0) bytes = dir.listFiles().orEmpty().filter { it.isFile && counts(it) }.sumOf { it.length() }
+            return bytes
+        }
+
+        @Synchronized
+        fun add(delta: Long) {
+            if (bytes >= 0) bytes = (bytes + delta).coerceAtLeast(0)
+        }
+
+        @Synchronized
+        fun set(value: Long) {
+            bytes = value
+        }
     }
 
     /** One [Mutex] per key while anyone uses it. */
@@ -319,19 +422,34 @@ class VaultCache @Inject constructor(
     }
 
     fun clear() {
+        prefetchJob?.cancel()
         filesDir.listFiles().orEmpty().forEach { it.delete() }
         headsDir.listFiles().orEmpty().forEach { it.delete() }
+        filesTally.set(-1)
+        headsTally.set(-1)
         heads.evictAll()
     }
 
     companion object {
-        const val DEFAULT_LIMIT = 1024L * 1024 * 1024
+        /** 4 GB: pictures and videos once seen open without Drive. */
+        const val DEFAULT_LIMIT = 4L * 1024 * 1024 * 1024
         private const val KEY_LIMIT = "limit"
-        private const val HEAD_MEMORY = 600
+        /** Heads in memory: a sixteenth of the app's memory, at most 48 MB (some 2,000 small pictures). */
+        private val HEAD_MEMORY = (Runtime.getRuntime().maxMemory() / 16).coerceIn(8L * 1024 * 1024, 48L * 1024 * 1024).toInt()
+        /** A head without its picture: header, name, sizes (and the object around it). */
+        private const val HEAD_OVERHEAD = 1024
+        /** Heads fetched ahead at once ([prefetchHeads]); each is one small read, within Drive's limits ([su.afk.kemonos.vault.drive.DriveLimits]). */
+        private const val PREFETCH_PARALLEL = 6
+        /** Heads of at most this many files ahead per folder. */
+        private const val PREFETCH_MAX = 600
+        /** The phone keeps at least this much free whatever the cache limit. */
+        private const val KEEP_FREE = 2L * 1024 * 1024 * 1024
+        /** …but the cache may keep this much in any case. */
+        private const val MIN_LIMIT = 256L * 1024 * 1024
         /** Heads of a pack up to this much come in one read; a larger pack is read member by member. */
         private const val HEADS_READ_MAX = 8L * 1024 * 1024
         private const val PROGRESS_MS = 100L
-        /** Heads (small pictures) kept on disk at most. */
-        private const val HEADS_LIMIT = 256L * 1024 * 1024
+        /** Heads (small pictures) kept on disk at most: some 20,000 files' worth. */
+        private const val HEADS_LIMIT = 768L * 1024 * 1024
     }
 }

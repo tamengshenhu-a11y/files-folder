@@ -347,9 +347,27 @@ class BrowseViewModel @Inject constructor(
                 if (files.isNotEmpty()) previews[folder.path] = previewOf(files)
             }
             _state.update { it.copy(previews = previews, previewsReady = true) }
+            val shown = _state.value.entries
+            prefetch(shown + shown.filter { it.isDirectory }.mapNotNull { previews[it.path] }.flatMap { it.files })
             loadBadges(previews.values.flatMap { it.files })
         }
     }
+
+    /**
+     * Small pictures (and archive marks) of [entries], in the order shown,
+     * fetched ahead: this folder's files, then its folders' previews.
+     */
+    private fun prefetch(entries: List<Entry>) {
+        val ids = entries.asSequence()
+            .filter { !it.isDirectory && it.wantsHead() }
+            .mapNotNull { root.nodeOf(it.path)?.id }
+            .toList()
+        cache.prefetchHeads(ids)
+    }
+
+    private fun Entry.wantsHead(): Boolean =
+        family == FormatFamily.IMAGE || family == FormatFamily.GIF || family == FormatFamily.VIDEO ||
+            family == FormatFamily.ARCHIVE || su.afk.kemonos.vault.layers.LayerFiles.isLayeredName(name)
 
     private fun previewOf(files: List<Entry>): FolderPreview {
         val reversed = _state.value.previewReversed

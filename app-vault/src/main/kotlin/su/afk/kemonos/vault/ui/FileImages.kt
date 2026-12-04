@@ -34,7 +34,7 @@ object FileImages {
                 else add(GifDecoder.Factory())
             }
             .memoryCache {
-                MemoryCache.Builder().maxSizePercent(context.applicationContext, 0.2).build()
+                MemoryCache.Builder().maxSizePercent(context.applicationContext, 0.25).build()
             }
             /** Software bitmaps: the zoom viewer scales them, and hardware ones fail on huge images. */
             .allowHardware(false)

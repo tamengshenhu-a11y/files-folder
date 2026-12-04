@@ -39,6 +39,7 @@ import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
 import coil3.decode.BitmapFactoryDecoder
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.size.Precision
 import su.afk.kemonos.vault.files.FormatFamily
@@ -171,6 +172,13 @@ private fun Thumbnail(file: File, extension: String, family: FormatFamily?, size
             .size(px, px)
             .precision(Precision.INEXACT)
             .crossfade(false)
+            /**
+             * Small pictures in the GPU's memory: drawn without copying for
+             * each frame of a scroll, and out of the app's own memory, so
+             * more of them stay cached (the loader keeps software bitmaps for
+             * the zoom viewer only).
+             */
+            .allowHardware(true)
             /** A list full of moving GIFs is heavy; the first frame is enough here. */
             .apply { if (family == FormatFamily.GIF) decoderFactory(BitmapFactoryDecoder.Factory()) }
             .build()

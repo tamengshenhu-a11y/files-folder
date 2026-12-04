@@ -140,4 +140,13 @@ interface IDownloadUtil {
      * @return сколько продолжено.
      */
     suspend fun resumeInterrupted(ids: Collection<Long>): Int = 0
+
+    /**
+     * Every download of the app's own downloader that the last process left
+     * unfinished, the ones no queue carries too (single downloads, restarts).
+     */
+    suspend fun resumeAllInterrupted(): Int = 0
+
+    /** Whether a download of the app's own downloader is under way (or waiting for the network). */
+    fun appDownloadsRunning(): Boolean = false
 }

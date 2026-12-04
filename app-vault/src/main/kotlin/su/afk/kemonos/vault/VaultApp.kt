@@ -48,6 +48,9 @@ class VaultApp : Application(), Configuration.Provider {
     @Inject
     lateinit var importer: VaultImporter
 
+    @Inject
+    lateinit var downloads: su.afk.kemonos.download.api.IDownloadUtil
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -71,6 +74,13 @@ class VaultApp : Application(), Configuration.Provider {
             uploader.cleanTemp()
             /** Anything left waiting from the last run goes up as soon as there is a network. */
             uploader.kick()
+            /**
+             * Single downloads and restarts the last run left half done go on
+             * from where they stopped (a queue resumes its own files too; the
+             * downloader starts each only once).
+             */
+            runCatching { downloads.resumeAllInterrupted() }
+                .onFailure { android.util.Log.w("PfileVault", "resuming downloads failed", it) }
         }
     }
 

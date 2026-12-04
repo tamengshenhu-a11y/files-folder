@@ -204,6 +204,10 @@ class TransferJobService : JobService() {
     @Inject
     lateinit var importer: VaultImporter
 
+    /** Downloads outside a queue ([su.afk.kemonos.download.api.IDownloadStaging.startedOutsideQueue]): the job stays while they run. */
+    @Inject
+    lateinit var downloads: su.afk.kemonos.download.api.IDownloadUtil
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** One start of the job. */
@@ -257,7 +261,7 @@ class TransferJobService : JobService() {
     private suspend fun run(params: JobParameters) = coroutineScope {
         val shower = launch {
             while (true) {
-                delay(SHOW_MS)
+                delay(DeviceLoad.notificationGapMs(TransferJobs.visible))
                 show(params)
                 runCatching {
                     val sent = uploader.sentSinceStart()
@@ -277,12 +281,13 @@ class TransferJobService : JobService() {
                          * Google again): no pass by itself. An import may still
                          * copy: a look a minute, or at once when they act.
                          */
-                        if (!importer.busy()) break
+                        if (!importer.busy() && !downloads.appDownloadsRunning()) break
                         uploader.waitOrNudge(PERSON_LOOK_MS)
                         continue
                     }
                     /** An import still copies: its files come, and go up here. */
-                    if (importer.busy() || uploader.hasPending()) {
+                    /** …or a download outside a queue runs: its file goes up here when done. */
+                    if (importer.busy() || uploader.hasPending() || downloads.appDownloadsRunning()) {
                         uploader.awaitFiles(IDLE_MS)
                         continue
                     }
@@ -322,7 +327,6 @@ class TransferJobService : JobService() {
     }
 
     private companion object {
-        const val SHOW_MS = 1_000L
         /** While an import copies and nothing waits: look again after this (or at once when files come). */
         const val IDLE_MS = 15_000L
         /** While a pass waits for the person and an import copies: a look this often. */
