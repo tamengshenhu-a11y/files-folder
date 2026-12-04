@@ -19,8 +19,22 @@ internal object TrashNotice {
         val inside = result.left.size - 1
         val stayed = if (inside == 0) "「$name」" else "「$name」と中のフォルダ $inside 個"
         val moved = if (result.moved > 0) "中のファイル ${result.moved} 件はゴミ箱へ移しましたが、" else ""
-        return "$moved${stayed}は Google ドライブに断られて残りました。${result.refusal?.let(::why).orEmpty()}"
+        val refusal = result.refusal
+        val guide = if (refusal != null && refusal.reason in NOT_THIS_APPS) {
+            "このアプリが作っていないもの（ドライブのサイトや別のアプリで入れたファイルなど）が中にあり、このアプリからは見えず、動かせません。" +
+                "「ドライブで開く」でフォルダを開いてそれを削除し、もう一度ここでゴミ箱へ移してください。${codeOf(refusal)}"
+        } else {
+            refusal?.let(::why).orEmpty() + "「ドライブで開く」で残ったフォルダを確かめられます。"
+        }
+        return "$moved${stayed}は Google ドライブに断られて残りました。$guide"
     }
+
+    /**
+     * The folder [id] in Google Drive (the Drive app opens these links where
+     * it is installed, a browser otherwise). Its name there is the encrypted
+     * one; what another app put in it shows under its own name.
+     */
+    fun driveUrl(id: String): String = "https://drive.google.com/drive/folders/$id"
 
     fun failed(name: String, error: Throwable): String = "「$name」を削除できませんでした。" + when (error) {
         is DriveAuthException -> "Google アカウントの確認が必要です。保管庫の画面から開き直してください。"
@@ -38,14 +52,18 @@ internal object TrashNotice {
 
     /** Drive's reason, said plainly where it is known, with the code and reason as Drive gave them. */
     fun why(error: DriveHttpException): String {
-        val code = listOfNotNull(error.code.takeIf { it != 0 }?.toString(), error.reason).joinToString(" ")
         val plain = when {
             error.reason in NOT_THIS_APPS -> "このアプリが作っていないもの（ドライブのサイトや別のアプリで入れたファイルなど）が中にあり、このアプリからは動かせません。Google ドライブのアプリかサイトで削除してください。"
             error.code == 0 -> "Google ドライブから時間内に答えがありませんでした。"
             error.code >= 500 -> "Google ドライブ側の一時的な不調です。時間をおいてお試しください。"
             else -> "Google ドライブが受け付けませんでした。"
         }
-        return if (code.isEmpty()) plain else "$plain（$code）"
+        return plain + codeOf(error)
+    }
+
+    private fun codeOf(error: DriveHttpException): String {
+        val code = listOfNotNull(error.code.takeIf { it != 0 }?.toString(), error.reason?.takeIf { it.isNotEmpty() }).joinToString(" ")
+        return if (code.isEmpty()) "" else "（$code）"
     }
 
     /** Drive's reasons for an item this app may not change (`drive.file` covers only what it made or opened). */

@@ -178,14 +178,7 @@ fun BrowseScreen(
         }
 
         VaultBanners(state)
-        state.notice?.let { notice ->
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(notice, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 10.dp))
-                    TextButton(onClick = vm::dismissNotice) { Text("閉じる") }
-                }
-            }
-        }
+        state.notice?.let { notice -> NoticeBar(notice, state.noticeFolder, onDismiss = vm::dismissNotice) }
 
         Box(Modifier.weight(1f)) {
             when {
@@ -810,3 +803,35 @@ private fun VaultBanners(state: BrowseState) {
 
 /** Folder long-press: adds the folder to the wallpaper menu. Provided by [BrowseScreen]. */
 private val LocalWallpaperFolderAction = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
+
+/**
+ * A result shown above the list until closed. With [driveFolder] (a folder
+ * Drive kept) it also opens that folder in Google Drive, where what this app
+ * cannot see or move can be deleted.
+ */
+@Composable
+internal fun NoticeBar(notice: String, driveFolder: String?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        if (driveFolder == null) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(notice, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 10.dp))
+                TextButton(onClick = onDismiss) { Text("閉じる") }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp)) {
+                Text(notice, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        val open = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(TrashNotice.driveUrl(driveFolder)))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(open) }.onFailure {
+                            android.widget.Toast.makeText(context, "開けるアプリがありません。", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("ドライブで開く") }
+                    TextButton(onClick = onDismiss) { Text("閉じる") }
+                }
+            }
+        }
+    }
+}

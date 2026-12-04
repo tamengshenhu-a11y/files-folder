@@ -27,11 +27,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import su.afk.kemonos.ui.scroll.AppScrollMemory
 import su.afk.kemonos.ui.scroll.LocalScrollMemory
+import su.afk.kemonos.vault.browse.NoticeBar
 import su.afk.kemonos.vault.browse.PostColumns
 import su.afk.kemonos.vault.browse.PostFiles
 import su.afk.kemonos.vault.browse.PostGrid
 import su.afk.kemonos.vault.browse.PostViewer
 import su.afk.kemonos.vault.browse.PostViewerState
+import su.afk.kemonos.vault.browse.TrashNotice
+import su.afk.kemonos.vault.drive.DriveHttpException
+import su.afk.kemonos.vault.store.TrashResult
+import su.afk.kemonos.vault.store.VNode
 import su.afk.kemonos.vault.files.Entry
 import su.afk.kemonos.vault.files.Level
 import su.afk.kemonos.vault.files.LevelSetting
@@ -54,6 +59,7 @@ import java.io.File
  *   ... --es open 03.jpg   (straight into the viewer at that file, as a tap in a folder's strip does)
  *   ... --es pinch out|in   (on the running screen: two fingers apart or together, through the window's
  *       own touch dispatch, as the touch screen sends them; adb input has one finger only)
+ *   ... --es notice <drive folder id>   (the browse screen's notice for a folder Drive kept, with "ドライブで開く")
  *
  * Column changes, the file on screen and the actions go to logcat, tag PfilePostDebug.
  */
@@ -108,13 +114,14 @@ class DebugPostGalleryActivity : ComponentActivity() {
         /** Internal: files adb puts in the app's external folder are not visible to the app itself. */
         val dir = File(filesDir, "debug-post")
         val openName = intent.getStringExtra("open")
+        val noticeFolder = intent.getStringExtra("notice")
         setContent {
             AppTheme {
                 CompositionLocalProvider(
                     LocalFileImageLoader provides FileImages.get(this),
                     LocalScrollMemory provides AppScrollMemory.get(this),
                 ) {
-                    Gallery(dir, openName)
+                    Gallery(dir, openName, noticeFolder)
                 }
             }
         }
@@ -124,7 +131,7 @@ class DebugPostGalleryActivity : ComponentActivity() {
 private const val TAG = "PfilePostDebug"
 
 @Composable
-private fun Gallery(dir: File, openName: String?) {
+private fun Gallery(dir: File, openName: String?, noticeFolder: String?) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("debug_post", Context.MODE_PRIVATE) }
     val direct = remember {
@@ -168,6 +175,18 @@ private fun Gallery(dir: File, openName: String?) {
         openName?.let { name -> direct.firstOrNull { it.name == name }?.let { open(it, fromGrid = false) } }
     }
 
+    var notice by remember {
+        mutableStateOf(noticeFolder?.let {
+            TrashNotice.of(
+                "kurokawabind", false,
+                TrashResult(
+                    listOf(VNode(it, "root", "kurokawabind", folder = true)),
+                    DriveHttpException(403, "appNotAuthorizedToChild", "Drive 403 appNotAuthorizedToChild"),
+                    moved = 4969,
+                ),
+            )
+        })
+    }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Text(
             "debug: 投稿 ${dir.name}（${direct.size} 件）",
@@ -175,6 +194,12 @@ private fun Gallery(dir: File, openName: String?) {
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.statusBarsPadding().padding(16.dp),
         )
+        notice?.let { text ->
+            NoticeBar(text, noticeFolder, onDismiss = {
+                Log.i(TAG, "notice closed")
+                notice = null
+            })
+        }
         LevelBar(
             level = Level.FILES,
             all = levels,

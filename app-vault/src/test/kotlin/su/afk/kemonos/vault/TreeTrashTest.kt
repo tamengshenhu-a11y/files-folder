@@ -207,7 +207,19 @@ class TreeTrashTest {
         assertTrue(partial, "このアプリが作っていないもの" in partial && "（403 appNotAuthorizedToChild）" in partial)
         val alone = TrashNotice.of("creator", false, TrashResult(listOf(creator), refused("backendError", 500)))
         assertTrue(alone, alone.startsWith("「creator」は Google ドライブに断られて残りました。Google ドライブ側の一時的な不調"))
-        assertTrue(alone, alone.endsWith("（500 backendError）"))
+        assertTrue(alone, alone.endsWith("（500 backendError）「ドライブで開く」で残ったフォルダを確かめられます。"))
+    }
+
+    @Test
+    fun whatTheScreenSaysWhenSomethingOfAnotherAppStaysInTheCreator() {
+        val creator = tree.node("creator")!!
+        assertEquals(
+            "中のファイル 4969 件はゴミ箱へ移しましたが、「kurokawabind」は Google ドライブに断られて残りました。" +
+                "このアプリが作っていないもの（ドライブのサイトや別のアプリで入れたファイルなど）が中にあり、このアプリからは見えず、動かせません。" +
+                "「ドライブで開く」でフォルダを開いてそれを削除し、もう一度ここでゴミ箱へ移してください。（403 appNotAuthorizedToChild）",
+            TrashNotice.of("kurokawabind", false, TrashResult(listOf(creator), refused("appNotAuthorizedToChild"), moved = 4969)),
+        )
+        assertEquals("https://drive.google.com/drive/folders/1AbC-x_9", TrashNotice.driveUrl("1AbC-x_9"))
     }
 
     @Test

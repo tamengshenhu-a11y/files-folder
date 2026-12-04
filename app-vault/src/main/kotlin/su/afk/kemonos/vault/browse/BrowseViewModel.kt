@@ -102,6 +102,8 @@ data class BrowseState(
     val viewer: ViewerState? = null,
     /** One-line result, shown until dismissed. */
     val notice: String? = null,
+    /** Drive id of a folder the notice is about (one Drive kept): it can be opened in Drive from there. */
+    val noticeFolder: String? = null,
     /** The strip under each folder shows its files last first. */
     val previewReversed: Boolean = false,
     /** Bytes in the vault (plain sizes); -1 until the index is read. */
@@ -203,7 +205,7 @@ class BrowseViewModel @Inject constructor(
         viewModelScope.launch { root.index.refresh() }
     }
 
-    fun dismissNotice() = _state.update { it.copy(notice = null) }
+    fun dismissNotice() = _state.update { it.copy(notice = null, noticeFolder = null) }
 
     /** Lists the folder on screen from the index. */
     fun reload() {
@@ -417,7 +419,7 @@ class BrowseViewModel @Inject constructor(
             /** A folder with much in it may go in pieces: say it is under way. */
             val under = launch {
                 delay(TRASH_UNDER_WAY_MS)
-                _state.update { it.copy(notice = "「${entry.name}」をゴミ箱へ移しています…") }
+                _state.update { it.copy(notice = "「${entry.name}」をゴミ箱へ移しています…", noticeFolder = null) }
             }
             val outcome = try {
                 Result.success(root.index.trash(node.id))
@@ -437,7 +439,8 @@ class BrowseViewModel @Inject constructor(
                 },
             )
             outcome.getOrNull()?.takeIf { !it.complete }?.let { android.util.Log.w(TAG, "trash left ${it.left.size} folders", it.refusal) }
-            _state.update { it.copy(notice = notice) }
+            val kept = outcome.getOrNull()?.left?.lastOrNull()?.id
+            _state.update { it.copy(notice = notice, noticeFolder = kept) }
         }
     }
 
