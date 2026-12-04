@@ -217,4 +217,14 @@
     <string name="paw_level_key_favorited">お気に入り登録</string>
     <string name="paw_posts_search_hint">タイトルで絞り込む</string>
     <string name="paw_posts_search_count">読み込んだ %2$d 件中 %1$d 件</string>
+    <string name="paw_forget_action">この作者のダウンロード記録を消す</string>
+    <string name="paw_forget_title">ダウンロード記録を消す</string>
+    <string name="paw_forget_counting">%1$s の投稿をすべて読み、ファイルを数えています…</string>
+    <string name="paw_forget_none">%1$s の投稿 %2$d 件のファイルには、ダウンロード済みの記録はありません。</string>
+    <string name="paw_forget_ready">%1$s の投稿 %2$d 件のファイルのうち、%3$d 個がダウンロード済みとして記録されています。記録を消すと、次にこの作者をダウンロードしたとき、これらのファイルをもう一度取りに行きます。保存済みのファイルは消えません。同じファイルがほかの作者の投稿にもあれば、その記録も消えます。</string>
+    <string name="paw_forget_failed">投稿を読めませんでした（%1$s）。</string>
+    <string name="paw_forget_confirm">記録を消す</string>
+    <string name="paw_forget_cancel">やめる</string>
+    <string name="paw_forget_close">閉じる</string>
+    <string name="paw_forget_done">ダウンロード記録を %1$d 個消しました。次のダウンロードで、これらのファイルを取り直します。</string>
 </resources>

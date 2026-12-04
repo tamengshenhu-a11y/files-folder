@@ -51,7 +51,29 @@ data class PostsState(
     val level: su.afk.kemonos.pawchive.levels.PawLevelUi? = null,
     /** Что показывает список: [posts] по настройке уровня, без неё — как есть. */
     val shown: List<PostDomain> = posts,
+    /** Forgetting this creator's download records: the dialog's step; null while closed. */
+    val forget: ForgetRecords? = null,
+    /** Records just forgotten (shown under the list); null when nothing was. */
+    val forgotten: Int? = null,
 )
+
+/** Steps of forgetting one creator's download records ([PostsViewModel.askForget]). */
+sealed interface ForgetRecords {
+    /** Reading every post of the creator, to know their files. */
+    data object Counting : ForgetRecords
+
+    /** [recorded] of the files of [posts] posts are recorded as downloaded. */
+    data class Ready(val recorded: Int, val posts: Int) : ForgetRecords
+
+    data class Failed(val reason: String) : ForgetRecords
+}
+
+/**
+ * The record keys ([su.afk.kemonos.pawchive.download.FileIdentity]) of every
+ * file of [posts], of any kind, with the Drive files found behind their links.
+ */
+internal fun creatorFileKeys(posts: List<PostDomain>, drive: (PostDomain) -> Set<String>): Set<String> =
+    posts.flatMapTo(HashSet()) { su.afk.kemonos.pawchive.download.FileIdentity.keysOf(it) + drive(it) }
 
 /** [PostsState.shown] заново: после новых постов или новой настройки. */
 private fun PostsState.arranged(): PostsState =
@@ -180,6 +202,50 @@ class PostsViewModel @AssistedInject constructor(
             )
             navigationManager.navigate(destination)
         }
+    }
+
+    private var forgetKeys: Set<String> = emptySet()
+    private var forgetJob: Job? = null
+
+    /**
+     * Counts this creator's download records: reads every post (not only the
+     * ones on screen) and looks up their files. The dialog then asks.
+     */
+    fun askForget() {
+        forgetJob?.cancel()
+        forgetKeys = emptySet()
+        _state.update { it.copy(forget = ForgetRecords.Counting, forgotten = null) }
+        forgetJob = viewModelScope.launch {
+            try {
+                val (posts, keys, recorded) = withContext(Dispatchers.IO) {
+                    val posts = repository.allPosts(dest.service, dest.creatorId)
+                    val keys = creatorFileKeys(posts) { driveIndex.keysFor(it.service, it.userId, it.id) }
+                    Triple(posts.size, keys, ledger.countOf(keys))
+                }
+                forgetKeys = keys
+                _state.update { it.copy(forget = ForgetRecords.Ready(recorded, posts)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(forget = ForgetRecords.Failed(error.message ?: error.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    /** Forgets the records counted by [askForget]; the next download of this creator fetches those files again. */
+    fun confirmForget() {
+        val keys = forgetKeys
+        forgetKeys = emptySet()
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { ledger.forget(keys) }
+            _state.update { it.copy(forget = null, forgotten = removed) }
+        }
+    }
+
+    fun dismissForget() {
+        forgetJob?.cancel()
+        forgetKeys = emptySet()
+        _state.update { it.copy(forget = null) }
     }
 
     fun downloadPost(post: PostDomain, kinds: Set<PawFileKind>) {

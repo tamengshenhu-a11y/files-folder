@@ -61,10 +61,10 @@ object FileIdentity {
  * ни имён здесь нет.
  */
 @Singleton
-class PawFileLedger @Inject constructor(
-    @param:ApplicationContext context: Context,
-) {
-    private val file = File(context.filesDir, "paw-downloaded.txt")
+class PawFileLedger internal constructor(private val file: File) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(File(context.filesDir, "paw-downloaded.txt"))
+
     private val keys: MutableSet<String> by lazy {
         runCatching { file.readLines().filter { it.isNotBlank() }.toHashSet() }.getOrDefault(HashSet())
     }
@@ -117,6 +117,35 @@ class PawFileLedger @Inject constructor(
 
     @Synchronized
     fun size(): Int = keys.size.also { if (_count.value < 0) _count.value = it }
+
+    /** How many of [keys] are recorded. */
+    @Synchronized
+    fun countOf(keys: Collection<String>): Int = keys.count { it in this.keys }
+
+    /**
+     * Forgets [keys] only (one creator's files, say): the next run downloads
+     * them again. The file is written anew, whole, through a temporary file,
+     * so a stop halfway leaves the old list. Returns how many were recorded.
+     */
+    fun forget(keys: Collection<String>): Int = synchronized(fileLock) {
+        val (removed, left) = synchronized(this) {
+            val removed = keys.count { this.keys.remove(it) }
+            inFlight.removeAll(keys.toSet())
+            if (removed > 0) _count.value = this.keys.size
+            removed to this.keys.toList()
+        }
+        if (removed > 0) {
+            val temp = File(file.parentFile, file.name + ".tmp")
+            runCatching {
+                temp.writeText(if (left.isEmpty()) "" else left.joinToString("\n", postfix = "\n"))
+                if (!temp.renameTo(file)) {
+                    file.delete()
+                    temp.renameTo(file)
+                }
+            }
+        }
+        removed
+    }
 
     /** Забыть всё: следующий запуск снова скачает то, чего нет на месте. */
     fun clear() = synchronized(fileLock) {

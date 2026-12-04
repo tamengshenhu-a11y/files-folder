@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -82,7 +83,11 @@ internal fun PostsScreen(
     onLevelPick: (su.afk.kemonos.pawchive.levels.PawSortKey) -> Unit = {},
     onLevelQuery: (String) -> Unit = {},
     onLevelReset: () -> Unit = {},
+    onAskForget: () -> Unit = {},
+    onConfirmForget: () -> Unit = {},
+    onDismissForget: () -> Unit = {},
 ) {
+    state.forget?.let { step -> ForgetDialog(step, state.creatorName, onConfirmForget, onDismissForget) }
     var pending by remember { mutableStateOf<PostDomain?>(null) }
     var pendingBatch by remember { mutableStateOf(false) }
     val level = state.level
@@ -166,6 +171,9 @@ internal fun PostsScreen(
                     title = state.creatorName.ifBlank { stringResource(R.string.paw_untitled) },
                     onBack = onBack,
                     actions = {
+                        IconButton(onClick = onAskForget) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = stringResource(R.string.paw_forget_action))
+                        }
                         IconButton(onClick = onStartSelecting) {
                             Icon(Icons.Default.Checklist, contentDescription = stringResource(R.string.paw_select_posts))
                         }
@@ -239,6 +247,15 @@ internal fun PostsScreen(
                                 Text(stringResource(R.string.paw_retry))
                             }
                         }
+                    }
+                }
+
+                state.forgotten?.let { removed ->
+                    item {
+                        Text(
+                            text = stringResource(R.string.paw_forget_done, removed),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
                     }
                 }
 
@@ -419,4 +436,36 @@ private fun PostsLevelHeader(
             )
         }
     }
+}
+
+/** Asks before forgetting one creator's download records ([ForgetRecords]). */
+@Composable
+private fun ForgetDialog(step: ForgetRecords, creatorName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val name = creatorName.ifBlank { stringResource(R.string.paw_untitled) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.paw_forget_title)) },
+        text = {
+            when (step) {
+                ForgetRecords.Counting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.padding(end = 16.dp))
+                    Text(stringResource(R.string.paw_forget_counting, name))
+                }
+                is ForgetRecords.Ready -> Text(
+                    if (step.recorded == 0) stringResource(R.string.paw_forget_none, name, step.posts)
+                    else stringResource(R.string.paw_forget_ready, name, step.posts, step.recorded),
+                )
+                is ForgetRecords.Failed -> Text(stringResource(R.string.paw_forget_failed, step.reason))
+            }
+        },
+        confirmButton = {
+            if (step is ForgetRecords.Ready && step.recorded > 0) {
+                androidx.compose.material3.TextButton(onClick = onConfirm) { Text(stringResource(R.string.paw_forget_confirm)) }
+            }
+        },
+        dismissButton = {
+            val label = if (step is ForgetRecords.Ready && step.recorded > 0 || step is ForgetRecords.Counting) R.string.paw_forget_cancel else R.string.paw_forget_close
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(label)) }
+        },
+    )
 }

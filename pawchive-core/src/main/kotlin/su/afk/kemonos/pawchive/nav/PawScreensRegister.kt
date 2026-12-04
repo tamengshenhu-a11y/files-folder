@@ -75,6 +75,9 @@ class PawScreensRegister @Inject constructor() : NavRegistrar {
                 onLevelPick = viewModel::onLevelPick,
                 onLevelQuery = viewModel::onLevelQuery,
                 onLevelReset = viewModel::onLevelReset,
+                onAskForget = viewModel::askForget,
+                onConfirmForget = viewModel::confirmForget,
+                onDismissForget = viewModel::dismissForget,
             )
         }
 

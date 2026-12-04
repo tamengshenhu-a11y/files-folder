@@ -150,4 +150,14 @@
     <string name="paw_level_key_favorited">Favorited</string>
     <string name="paw_posts_search_hint">Search titles</string>
     <string name="paw_posts_search_count">%1$d of %2$d loaded posts</string>
+    <string name="paw_forget_action">Forget this creator\'s download records</string>
+    <string name="paw_forget_title">Forget download records</string>
+    <string name="paw_forget_counting">Reading every post of %1$s to find its files…</string>
+    <string name="paw_forget_none">None of the files of %1$s (%2$d posts) is recorded as downloaded.</string>
+    <string name="paw_forget_ready">%3$d files of %1$s (%2$d posts) are recorded as downloaded. Forgotten, they are fetched again the next time this creator is downloaded. Files already saved stay. A file also attached to another creator\'s post loses its record there too.</string>
+    <string name="paw_forget_failed">Could not read the posts (%1$s).</string>
+    <string name="paw_forget_confirm">Forget</string>
+    <string name="paw_forget_cancel">Cancel</string>
+    <string name="paw_forget_close">Close</string>
+    <string name="paw_forget_done">Forgot %1$d download records. The next download fetches those files again.</string>
 </resources>

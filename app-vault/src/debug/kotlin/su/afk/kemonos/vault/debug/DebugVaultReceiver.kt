@@ -29,6 +29,11 @@ import javax.inject.Inject
  *   ... --es action thumbbench --es dir /data/local/tmp/bench   (small pictures: the old way against [Thumbs], CPU time)
  *   ... --es action seedtracked --ei count 5000   (finished rows in the tracked list, as weeks of queues leave;
  *       negative ids, so no downloader or finisher ever touches them)
+ *   ... --es action site --es url http://127.0.0.1:8765   (the Pawchive site address, as the account screen sets it;
+ *       logs the one it replaced)
+ *   ... --es action ledger --es urls <url,url,...>   (records files as downloaded; logs how many are recorded)
+ *   ... --es action posts --es service fanbox --es creator 123 --es name test   (opens a creator's posts, as the
+ *       favourites list does; the app must be on screen)
  *
  * Results go to logcat, tag PfileVaultDebug.
  */
@@ -39,6 +44,12 @@ class DebugVaultReceiver : BroadcastReceiver() {
 
     @Inject lateinit var tracked: su.afk.kemonos.storage.api.repository.download.ITrackedDownloadsRepository
 
+    @Inject lateinit var urlPrefs: su.afk.kemonos.preferences.UrlPrefs
+
+    @Inject lateinit var ledger: su.afk.kemonos.pawchive.download.PawFileLedger
+
+    @Inject lateinit var navigation: su.afk.kemonos.navigation.NavigationManager
+
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         scope.launch {
@@ -48,6 +59,26 @@ class DebugVaultReceiver : BroadcastReceiver() {
                     "system" -> system(context, intent)
                     "files" -> files(context)
                     "thumbbench" -> thumbBench(context, intent)
+                    "site" -> {
+                        val site = su.afk.kemonos.pawchive.PawSite.SITE
+                        Log.i(TAG, "site was ${urlPrefs.siteUrl(site).value}")
+                        urlPrefs.setSiteUrl(site, intent.getStringExtra("url").orEmpty())
+                        Log.i(TAG, "site now ${urlPrefs.siteUrl(site).value}")
+                    }
+                    "ledger" -> {
+                        intent.getStringExtra("urls").orEmpty().split(',').filter { it.isNotBlank() }.forEach(ledger::record)
+                        Log.i(TAG, "ledger ${ledger.size()}")
+                    }
+                    "posts" -> kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        navigation.navigate(
+                            su.afk.kemonos.pawchive.PawDestination.Posts(
+                                service = intent.getStringExtra("service").orEmpty(),
+                                creatorId = intent.getStringExtra("creator").orEmpty(),
+                                creatorName = intent.getStringExtra("name").orEmpty(),
+                            )
+                        )
+                        Log.i(TAG, "posts opened")
+                    }
                     /** Thousands of writes: past what a receiver may take. */
                     "seedtracked" -> scope.launch { runCatching { seedTracked(intent.getIntExtra("count", 5_000)) }.onFailure { Log.w(TAG, "seedtracked: $it", it) } }
                     /** Longer than a receiver may take: on a thread of its own. */
