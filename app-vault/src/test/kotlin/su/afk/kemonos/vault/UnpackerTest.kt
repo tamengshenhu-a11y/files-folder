@@ -113,20 +113,153 @@ class UnpackerTest {
             listOf(
                 "0012_20260824_title_02(001).png",
                 "0012_20260824_title_02(002).png",
-                "0012_20260824_title_02(003)",
-                "0012_20260824_title_02(004).psd",
+                "0012_20260824_title_02(003).psd",
+                "0012_20260824_title_02(004)",
                 "0012_20260824_title_02.zip",
             ),
             tree(dir),
         )
-        /** Natural order: "2.png" is (001), "10.png" is (002). */
-        assertEquals("two", File(dir, "0012_20260824_title_02(001).png").readText())
-        assertEquals("ten", File(dir, "0012_20260824_title_02(002).png").readText())
+        /** Stored order, not names: "10.png" went in first, so it is (001). */
+        assertEquals("ten", File(dir, "0012_20260824_title_02(001).png").readText())
+        assertEquals("two", File(dir, "0012_20260824_title_02(002).png").readText())
+        assertEquals("psd", File(dir, "0012_20260824_title_02(003).psd").readText())
+        assertEquals("no extension", File(dir, "0012_20260824_title_02(004)").readText())
 
         /** Same names every time, so a second run finds them and writes nothing. */
         val again = Unpacker.unpack(zip, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true)) as UnpackResult.Done
         assertEquals(0, again.written)
         assertEquals(4, again.skipped)
+    }
+
+    /** Names deliberately out of name order, with a folder and junk between them. */
+    private val stored = listOf(
+        "p/z_last_by_name.png" to "first",
+        "p/b/10.png" to "second",
+        "p/2.png" to "third",
+        "p/a.png" to "fourth",
+    )
+
+    /** What each numbered file should hold: the n-th stored file, whatever its name. */
+    private fun assertNumberedInStoredOrder(dir: File, base: String) {
+        stored.forEachIndexed { index, (_, text) ->
+            val name = "$base(%03d).png".format(index + 1)
+            assertEquals(name, text, File(dir, name).readText())
+        }
+    }
+
+    @Test
+    fun `zip files are numbered in the order they are stored, not by name`() {
+        val dir = post()
+        val entries = LinkedHashMap<String, String>()
+        entries["p/z_last_by_name.png"] = "first"
+        entries["__MACOSX/p/._z_last_by_name.png"] = "junk"
+        entries["p/b/10.png"] = "second"
+        entries["p/Thumbs.db"] = "junk"
+        entries["p/2.png"] = "third"
+        entries["p/a.png"] = "fourth"
+        val zip = plainZip(dir, "z.zip", entries)
+
+        val result = Unpacker.unpack(zip, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
+
+        result as UnpackResult.Done
+        assertEquals(4, result.written)
+        assertNumberedInStoredOrder(dir, "z")
+    }
+
+    @Test
+    fun `zip4j and encrypted zips keep their stored order too`() {
+        val dir = post()
+        val zip = encryptedZip(dir, "e.zip", "pw", EncryptionMethod.AES, LinkedHashMap(stored.toMap()))
+
+        val result = Unpacker.unpack(zip, listOf("pw"), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
+
+        result as UnpackResult.Done
+        assertNumberedInStoredOrder(dir, "e")
+    }
+
+    @Test
+    fun `7z files are numbered in the order they are stored`() {
+        val dir = post()
+        val file = File(dir, "s.7z")
+        SevenZOutputFile(file).use { out ->
+            stored.forEach { (name, text) ->
+                out.putArchiveEntry(out.createArchiveEntry(File(name), name))
+                out.write(text.toByteArray())
+                out.closeArchiveEntry()
+            }
+        }
+
+        val result = Unpacker.unpack(file, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
+
+        result as UnpackResult.Done
+        assertNumberedInStoredOrder(dir, "s")
+    }
+
+    @Test
+    fun `rar files are numbered in the order they are stored`() {
+        val dir = post()
+        val rar = storedRar(File(dir, "r.rar"), stored)
+
+        val result = Unpacker.unpack(rar, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
+
+        result as UnpackResult.Done
+        assertNumberedInStoredOrder(dir, "r")
+    }
+
+    @Test
+    fun `without renaming the original names are kept`() {
+        val dir = post()
+        val rar = storedRar(File(dir, "k.rar"), stored)
+
+        val result = Unpacker.unpack(rar, emptyList(), UnpackOptions(Layout.SAME_NAME_FOLDER))
+
+        result as UnpackResult.Done
+        assertEquals(listOf("k.rar", "k/2.png", "k/a.png", "k/b/10.png", "k/z_last_by_name.png"), tree(dir))
+    }
+
+    /**
+     * A RAR 4 archive with the files stored uncompressed, in the given order
+     * (no RAR maker on the build machine; the format is simple for stored files).
+     */
+    private fun storedRar(file: File, entries: List<Pair<String, String>>): File {
+        val out = java.io.ByteArrayOutputStream()
+        fun le(value: Long, bytes: Int, into: java.io.ByteArrayOutputStream) {
+            for (i in 0 until bytes) into.write(((value shr (8 * i)) and 0xFF).toInt())
+        }
+        fun block(type: Int, flags: Int, body: ByteArray) {
+            val header = java.io.ByteArrayOutputStream()
+            header.write(type)
+            le(flags.toLong(), 2, header)
+            le((7 + body.size).toLong(), 2, header)
+            header.write(body)
+            val bytes = header.toByteArray()
+            val crc = java.util.zip.CRC32().apply { update(bytes) }.value and 0xFFFF
+            le(crc, 2, out)
+            out.write(bytes)
+        }
+        out.write(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00))
+        block(0x73, 0, ByteArray(6))
+        val dosTime = ((2024L - 1980) shl 25) or (1L shl 21) or (1L shl 16)
+        entries.forEach { (name, text) ->
+            val data = text.toByteArray()
+            val rarName = name.replace('/', '\\').toByteArray(Charsets.US_ASCII)
+            val body = java.io.ByteArrayOutputStream()
+            le(data.size.toLong(), 4, body)
+            le(data.size.toLong(), 4, body)
+            body.write(2)
+            le(java.util.zip.CRC32().apply { update(data) }.value, 4, body)
+            le(dosTime, 4, body)
+            body.write(20)
+            body.write(0x30)
+            le(rarName.size.toLong(), 2, body)
+            le(0x20, 4, body)
+            body.write(rarName)
+            block(0x74, 0x8000, body.toByteArray())
+            out.write(data)
+        }
+        block(0x7B, 0x4000, ByteArray(0))
+        file.writeBytes(out.toByteArray())
+        return file
     }
 
     @Test

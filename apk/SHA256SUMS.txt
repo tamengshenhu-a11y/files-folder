@@ -1,2 +1,2 @@
-ae14edc975870bc0664c1831dfc53d94853f8f630f57f1b2bf26c2ce75f3cc89  PfileVault-0.2.2-release.apk
-bb67def172e3899468fc84276ca16ba3eb4152cac373fbdae4114ea110f94792  PfileVault-0.2.2-debug.apk
+6630c8e2ed12d1f5e5c6ccca5313647a362dde26bce218fda5c6ae595a87c4c8  PfileVault-0.2.3-release.apk
+fff214956b7b81b2c659ca78531242658de963f977ee919dfd707bc7db3d8f56  PfileVault-0.2.3-debug.apk

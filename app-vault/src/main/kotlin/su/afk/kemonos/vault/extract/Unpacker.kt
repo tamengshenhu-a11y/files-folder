@@ -46,8 +46,9 @@ data class UnpackOptions(
      * Name the files the way the downloader names archive contents:
      * `<archive name>(001).png`, `(002)` … For "0012_20260824_title_02.zip"
      * that is DownloadFileName.archiveEntry: the files sort right where the
-     * archive was, between `_02` and `_03`. Implies one folder for all files:
-     * the number already keeps the archive's own order.
+     * archive was, between `_02` and `_03`. Numbered in the order the files
+     * are stored in the archive ([downloadStyleNames]). Implies one folder
+     * for all files: the number already keeps that order.
      */
     val renameLikeDownloads: Boolean = false,
 )
@@ -276,7 +277,8 @@ object Unpacker {
     }
 
     /**
-     * Entry name -> path relative to the target folder.
+     * Entry name -> path relative to the target folder, in the order of
+     * [entryNames] (the archive's own order: `associate` keeps it).
      *
      * Junk that archivers add on their own (__MACOSX, .DS_Store, Thumbs.db) is
      * left out. Folders that wrap every file are peeled off one by one.
@@ -304,19 +306,20 @@ object Unpacker {
     }
 
     /**
-     * Renames the planned files to `<base>(NNN).<ext>`, numbered in natural
-     * order of their path inside the archive, so "2.png" comes before "10.png"
-     * and "psd/…" files come before "png/…" ones. All land in one folder, like
-     * the downloader's own archive entries.
+     * Renames the planned files to `<base>(NNN).<ext>`, numbered in the order
+     * the files are stored in the archive ([plan]'s order, from [planPaths]):
+     * the order the maker put them in, whatever their names. That is the
+     * order the readers list them in — a zip's central directory, a RAR's
+     * file headers, a 7z's header — and the one the downloader numbers the
+     * contents of a cloud zip in. Junk and folders take no number. All land
+     * in one folder, like the downloader's own archive entries.
      *
      * Three digits at least, like the downloader: an archive with hundreds of
      * files would otherwise sort "(10)" between "(1)" and "(2)".
      */
     fun downloadStyleNames(plan: Map<String, String>, base: String): Map<String, String> {
         val prefix = sanitizeSegment(base)
-        val ordered = plan.entries.sortedWith { a, b ->
-            su.afk.kemonos.vault.files.NaturalOrder.compare(a.value, b.value)
-        }
+        val ordered = plan.entries.toList()
         val width = maxOf(3, ordered.size.toString().length)
         return ordered.withIndex().associate { (index, entry) ->
             val relative = entry.value

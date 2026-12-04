@@ -213,7 +213,7 @@ private fun Form(
     SwitchRow("ファイル名をダウンロードと同じ付け方にする", state.renameLikeDownloads, onRename)
     if (state.renameLikeDownloads) {
         Text(
-            "例: ${Unpacker.baseName(state.archive)}(001).png。中のフォルダはなくして 1 か所にまとめ、アーカイブ内の並び順のまま番号を振ります。",
+            "例: ${Unpacker.baseName(state.archive)}(001).png。中のフォルダはなくして 1 か所にまとめ、アーカイブに入っている順(格納順)に番号を振ります。名前の順ではありません。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 4.dp),
