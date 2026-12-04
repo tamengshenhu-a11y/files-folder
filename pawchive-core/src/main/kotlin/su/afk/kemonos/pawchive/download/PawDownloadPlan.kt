@@ -29,8 +29,13 @@ data class PlannedDownload(
  *
  * Лента приходит от нового к старому. Для загрузки всего автора порядок
  * переворачивается, чтобы номер в имени файла не менялся от того, какой
- * сборкой пост забрали. Обложка, если она не продублирована во вложениях,
- * идёт первым файлом поста.
+ * сборкой пост забрали.
+ *
+ * A file's number is its place among the post's attachments, as the post
+ * lists them: the kinds left out and files of no known kind keep their
+ * places, so the numbers have gaps rather than shift with the selection.
+ * The cover counts at its place among the attachments when it is one of
+ * them; a cover that is not comes first, as the post shows it.
  */
 fun planDownloads(
     postsNewestFirst: List<PostDomain>,
@@ -46,7 +51,7 @@ fun planDownloads(
         val postIndex = if (numberFromOldest) index + 1 else null
         resolve(post, urlOf)
             .filter { it.kind in selected }
-            .mapIndexed { fileIndex, file ->
+            .map { file ->
                 PlannedDownload(
                     url = file.url,
                     sourceName = file.name,
@@ -55,7 +60,7 @@ fun planDownloads(
                     postTitle = post.title,
                     postPublished = post.published ?: post.added,
                     postIndex = postIndex,
-                    fileIndex = fileIndex + 1,
+                    fileIndex = file.position,
                 )
             }
     }
@@ -104,26 +109,30 @@ private data class ResolvedFile(
     val name: String?,
     val url: String,
     val kind: PawFileKind,
+    /** Place among the post's attachments, from 1 ([planDownloads]). */
+    val position: Int,
 )
 
 private fun resolve(
     post: PostDomain,
     urlOf: (AttachmentDomain) -> String,
 ): List<ResolvedFile> {
-    val sources = buildList {
-        post.file?.let { add(AttachmentDomain(server = null, path = it.path, name = it.name)) }
-        addAll(post.attachments)
-    }
+    val attachments = post.attachments.filter { it.path.isNotBlank() }
+    /** The cover is usually one of the attachments too: then it counts at that place. */
+    val cover = post.file
+        ?.takeIf { it.path.isNotBlank() }
+        ?.takeIf { file -> attachments.none { it.path.substringBefore('?') == file.path.substringBefore('?') } }
+        ?.let { AttachmentDomain(server = null, path = it.path, name = it.name) }
+    val sources = listOfNotNull(cover) + attachments
 
     return sources
         .asSequence()
-        .filter { it.path.isNotBlank() }
-        .map { it to urlOf(it) }
+        .mapIndexed { index, attachment -> Triple(attachment, urlOf(attachment), index + 1) }
         .filter { (_, url) -> url.isNotBlank() }
         .distinctBy { (_, url) -> url.substringBefore('?') }
-        .mapNotNull { (attachment, url) ->
+        .mapNotNull { (attachment, url, position) ->
             val kind = PawFileKind.classify(attachment.name, url) ?: return@mapNotNull null
-            ResolvedFile(name = attachment.name, url = url, kind = kind)
+            ResolvedFile(name = attachment.name, url = url, kind = kind, position = position)
         }
         .toList()
 }

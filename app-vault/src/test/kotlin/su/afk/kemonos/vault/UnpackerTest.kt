@@ -97,7 +97,7 @@ class UnpackerTest {
     }
 
     @Test
-    fun `renaming follows the downloader's archive-entry names`() {
+    fun `renaming numbers the files like a post's own files, in name order`() {
         val dir = post()
         val zip = plainZip(dir, "0012_20260824_title_02.zip", mapOf(
             "pack/10.png" to "ten",
@@ -111,19 +111,19 @@ class UnpackerTest {
         result as UnpackResult.Done
         assertEquals(
             listOf(
-                "0012_20260824_title_02(001).png",
-                "0012_20260824_title_02(002).png",
-                "0012_20260824_title_02(003).psd",
-                "0012_20260824_title_02(004)",
+                "0012_20260824_title_01.png",
+                "0012_20260824_title_02.png",
                 "0012_20260824_title_02.zip",
+                "0012_20260824_title_03",
+                "0012_20260824_title_04.psd",
             ),
             tree(dir),
         )
-        /** Stored order, not names: "10.png" went in first, so it is (001). */
-        assertEquals("ten", File(dir, "0012_20260824_title_02(001).png").readText())
-        assertEquals("two", File(dir, "0012_20260824_title_02(002).png").readText())
-        assertEquals("psd", File(dir, "0012_20260824_title_02(003).psd").readText())
-        assertEquals("no extension", File(dir, "0012_20260824_title_02(004)").readText())
+        /** Name order, numbers as numbers: 2.png, 10.png, readme, sub/a.psd. */
+        assertEquals("two", File(dir, "0012_20260824_title_01.png").readText())
+        assertEquals("ten", File(dir, "0012_20260824_title_02.png").readText())
+        assertEquals("no extension", File(dir, "0012_20260824_title_03").readText())
+        assertEquals("psd", File(dir, "0012_20260824_title_04.psd").readText())
 
         /** Same names every time, so a second run finds them and writes nothing. */
         val again = Unpacker.unpack(zip, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true)) as UnpackResult.Done
@@ -131,54 +131,58 @@ class UnpackerTest {
         assertEquals(4, again.skipped)
     }
 
-    /** Names deliberately out of name order, with a folder and junk between them. */
+    /** Stored deliberately out of name order, with a folder between them. */
     private val stored = listOf(
-        "p/z_last_by_name.png" to "first",
-        "p/b/10.png" to "second",
-        "p/2.png" to "third",
-        "p/a.png" to "fourth",
+        "p/z_last_by_name.png" to "z",
+        "p/b/10.png" to "b10",
+        "p/C.png" to "C",
+        "p/2.png" to "two",
+        "p/a.png" to "a",
     )
 
-    /** What each numbered file should hold: the n-th stored file, whatever its name. */
-    private fun assertNumberedInStoredOrder(dir: File, base: String) {
-        stored.forEachIndexed { index, (_, text) ->
-            val name = "$base(%03d).png".format(index + 1)
+    /** What each numbered file holds: A to Z by path, numbers as numbers, letters without case. */
+    private val byName = listOf("two", "a", "b10", "C", "z")
+
+    private fun assertNumberedByName(dir: File, base: String) {
+        byName.forEachIndexed { index, text ->
+            val name = "${base}_%02d.png".format(index + 1)
             assertEquals(name, text, File(dir, name).readText())
         }
     }
 
     @Test
-    fun `zip files are numbered in the order they are stored, not by name`() {
+    fun `zip files are numbered by name, not in the order they are stored`() {
         val dir = post()
         val entries = LinkedHashMap<String, String>()
-        entries["p/z_last_by_name.png"] = "first"
+        entries["p/z_last_by_name.png"] = "z"
         entries["__MACOSX/p/._z_last_by_name.png"] = "junk"
-        entries["p/b/10.png"] = "second"
+        entries["p/b/10.png"] = "b10"
         entries["p/Thumbs.db"] = "junk"
-        entries["p/2.png"] = "third"
-        entries["p/a.png"] = "fourth"
+        entries["p/C.png"] = "C"
+        entries["p/2.png"] = "two"
+        entries["p/a.png"] = "a"
         val zip = plainZip(dir, "z.zip", entries)
 
         val result = Unpacker.unpack(zip, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
 
         result as UnpackResult.Done
-        assertEquals(4, result.written)
-        assertNumberedInStoredOrder(dir, "z")
+        assertEquals(5, result.written)
+        assertNumberedByName(dir, "z")
     }
 
     @Test
-    fun `zip4j and encrypted zips keep their stored order too`() {
+    fun `encrypted zips are numbered by name too`() {
         val dir = post()
         val zip = encryptedZip(dir, "e.zip", "pw", EncryptionMethod.AES, LinkedHashMap(stored.toMap()))
 
         val result = Unpacker.unpack(zip, listOf("pw"), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
 
         result as UnpackResult.Done
-        assertNumberedInStoredOrder(dir, "e")
+        assertNumberedByName(dir, "e")
     }
 
     @Test
-    fun `7z files are numbered in the order they are stored`() {
+    fun `7z files are numbered by name`() {
         val dir = post()
         val file = File(dir, "s.7z")
         SevenZOutputFile(file).use { out ->
@@ -192,18 +196,38 @@ class UnpackerTest {
         val result = Unpacker.unpack(file, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
 
         result as UnpackResult.Done
-        assertNumberedInStoredOrder(dir, "s")
+        assertNumberedByName(dir, "s")
     }
 
     @Test
-    fun `rar files are numbered in the order they are stored`() {
+    fun `rar files are numbered by name`() {
         val dir = post()
         val rar = storedRar(File(dir, "r.rar"), stored)
 
         val result = Unpacker.unpack(rar, emptyList(), UnpackOptions(Layout.BARE, renameLikeDownloads = true))
 
         result as UnpackResult.Done
-        assertNumberedInStoredOrder(dir, "r")
+        assertNumberedByName(dir, "r")
+    }
+
+    @Test
+    fun `the archive's own number leaves the name, other names stay whole`() {
+        assertEquals("0012_20260824_title", Unpacker.postPrefixOf("0012_20260824_title_02"))
+        assertEquals("0012_20260824_a_b_7", Unpacker.postPrefixOf("0012_20260824_a_b_7_03"))
+        assertEquals("0000_00000000_untitled", Unpacker.postPrefixOf("0000_00000000_untitled_01"))
+        assertEquals("pack_02", Unpacker.postPrefixOf("pack_02"))
+        assertEquals("0012_20260824_title", Unpacker.postPrefixOf("0012_20260824_title"))
+    }
+
+    @Test
+    fun `in its own folder the files sit beside nothing else`() {
+        val dir = post()
+        val zip = plainZip(dir, "0003_20250101_t_04.zip", mapOf("b.png" to "b", "a.png" to "a"))
+
+        Unpacker.unpack(zip, emptyList(), UnpackOptions(Layout.SAME_NAME_FOLDER, renameLikeDownloads = true)) as UnpackResult.Done
+
+        assertEquals(listOf("0003_20250101_t_04.zip", "0003_20250101_t_04/0003_20250101_t_01.png", "0003_20250101_t_04/0003_20250101_t_02.png"), tree(dir))
+        assertEquals("a", File(dir, "0003_20250101_t_04/0003_20250101_t_01.png").readText())
     }
 
     @Test
@@ -214,7 +238,7 @@ class UnpackerTest {
         val result = Unpacker.unpack(rar, emptyList(), UnpackOptions(Layout.SAME_NAME_FOLDER))
 
         result as UnpackResult.Done
-        assertEquals(listOf("k.rar", "k/2.png", "k/a.png", "k/b/10.png", "k/z_last_by_name.png"), tree(dir))
+        assertEquals(listOf("k.rar", "k/2.png", "k/C.png", "k/a.png", "k/b/10.png", "k/z_last_by_name.png"), tree(dir))
     }
 
     /**
@@ -263,11 +287,14 @@ class UnpackerTest {
     }
 
     @Test
-    fun `renamed numbers widen past 999 files`() {
-        val names = (1..1200).associate { "f$it.png" to "f$it.png" }
-        val renamed = Unpacker.downloadStyleNames(names, "a")
-        assertEquals("a(0001).png", renamed["f1.png"])
-        assertEquals("a(1200).png", renamed["f1200.png"])
+    fun `renamed numbers widen past 99 and 999 files`() {
+        val hundred = Unpacker.downloadStyleNames((1..120).associate { "f$it.png" to "f$it.png" }, "a")
+        assertEquals("a_001.png", hundred["f1.png"])
+        assertEquals("a_120.png", hundred["f120.png"])
+        val thousand = Unpacker.downloadStyleNames((1..1200).associate { "f$it.png" to "f$it.png" }, "a")
+        assertEquals("a_0001.png", thousand["f1.png"])
+        assertEquals("a_1200.png", thousand["f1200.png"])
+        assertEquals("a_01.png", Unpacker.downloadStyleNames(mapOf("x.png" to "x.png"), "a")["x.png"])
     }
 
     @Test

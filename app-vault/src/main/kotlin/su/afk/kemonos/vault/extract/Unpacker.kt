@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import su.afk.kemonos.vault.files.NaturalOrder
 
 enum class ArchiveType { ZIP, RAR, SEVEN_Z }
 
@@ -43,12 +44,11 @@ data class UnpackOptions(
     /** Delete the archive (all of its volumes) once everything is written. */
     val deleteArchive: Boolean = false,
     /**
-     * Name the files the way the downloader names archive contents:
-     * `<archive name>(001).png`, `(002)` … For "0012_20260824_title_02.zip"
-     * that is DownloadFileName.archiveEntry: the files sort right where the
-     * archive was, between `_02` and `_03`. Numbered in the order the files
-     * are stored in the archive ([downloadStyleNames]). Implies one folder
-     * for all files: the number already keeps that order.
+     * Name the files the way the downloader names a post's files:
+     * `<post>_01.png`, `_02` … For "0012_20260824_title_02.zip" that is
+     * "0012_20260824_title_01.png". Numbered in name order of the files in
+     * the archive ([downloadStyleNames]). Implies one folder for all files:
+     * the number already keeps that order.
      */
     val renameLikeDownloads: Boolean = false,
 )
@@ -306,30 +306,41 @@ object Unpacker {
     }
 
     /**
-     * Renames the planned files to `<base>(NNN).<ext>`, numbered in the order
-     * the files are stored in the archive ([plan]'s order, from [planPaths]):
-     * the order the maker put them in, whatever their names. That is the
-     * order the readers list them in — a zip's central directory, a RAR's
-     * file headers, a 7z's header — and the one the downloader numbers the
-     * contents of a cloud zip in. Junk and folders take no number. All land
-     * in one folder, like the downloader's own archive entries.
+     * Renames the planned files the way the downloader names a post's own
+     * files: `<post>_01.<ext>`, `_02` … For "0012_20260824_title_02.zip" the
+     * post part is "0012_20260824_title" (the archive's own number goes); an
+     * archive not named by the downloader keeps its whole name as the start.
      *
-     * Three digits at least, like the downloader: an archive with hundreds of
-     * files would otherwise sort "(10)" between "(1)" and "(2)".
+     * The files are first put in name order (A to Z, numbers as numbers so
+     * "2.png" comes before "10.png", letters without case; by their path in
+     * the archive, so the files of one folder stay together) and numbered in
+     * that order. Junk and folders take no number. All land in one folder.
+     *
+     * Two digits at least, like the downloader; more when there are more
+     * files, so "_100" does not sort between "_10" and "_11".
      */
     fun downloadStyleNames(plan: Map<String, String>, base: String): Map<String, String> {
-        val prefix = sanitizeSegment(base)
-        val ordered = plan.entries.toList()
-        val width = maxOf(3, ordered.size.toString().length)
+        val prefix = postPrefixOf(sanitizeSegment(base))
+        val ordered = plan.entries.sortedWith { a, b -> NaturalOrder.compare(a.value, b.value) }
+        val width = maxOf(2, ordered.size.toString().length)
         return ordered.withIndex().associate { (index, entry) ->
             val relative = entry.value
             val leaf = relative.substringAfterLast('/')
             val ext = leaf.substringAfterLast('.', missingDelimiterValue = "")
                 .takeIf { it.isNotEmpty() && it != leaf && it.length <= 8 && it.all(Char::isLetterOrDigit) }
             val number = (index + 1).toString().padStart(width, '0')
-            entry.key to if (ext == null) "$prefix($number)" else "$prefix($number).$ext"
+            entry.key to if (ext == null) "${prefix}_$number" else "${prefix}_$number.$ext"
         }
     }
+
+    /**
+     * "0012_20260824_title_02" (a downloaded archive: post number, date,
+     * title, the archive's number in the post) -> "0012_20260824_title".
+     * Any other name stays whole.
+     */
+    fun postPrefixOf(base: String): String = DOWNLOAD_NAME.matchEntire(base)?.groupValues?.get(1) ?: base
+
+    private val DOWNLOAD_NAME = Regex("""(\d+_\d{8}_.+)_\d+""")
 
     private fun uniqueFile(wanted: File, claimed: Set<String>, archivePath: String): File {
         fun free(file: File): Boolean {

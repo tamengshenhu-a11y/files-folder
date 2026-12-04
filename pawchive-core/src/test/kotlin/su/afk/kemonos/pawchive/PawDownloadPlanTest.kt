@@ -99,6 +99,46 @@ class PawDownloadPlanTest {
     }
 
     @Test
+    fun filesKeepTheirPlaceAmongTheAttachments() {
+        /** The cover is the third attachment; notes.txt has no known kind; only pictures are asked for. */
+        val withCover = PostDomain.default().copy(
+            id = "p",
+            file = FileDomain(name = "c.png", path = "/c.png"),
+            attachments = listOf(
+                AttachmentDomain(server = null, path = "/a.jpg", name = "a.jpg"),
+                AttachmentDomain(server = null, path = "/pack.zip", name = "pack.zip"),
+                AttachmentDomain(server = null, path = "/c.png?f=c.png", name = "c.png"),
+                AttachmentDomain(server = null, path = "/notes.txt", name = "notes.txt"),
+                AttachmentDomain(server = null, path = "/d.jpg", name = "d.jpg"),
+            ),
+        )
+
+        val pictures = planDownloads(listOf(withCover), setOf(PawFileKind.IMAGE), { "https://files.example${it.path}" }, numberFromOldest = true)
+        assertEquals(listOf("a.jpg", "c.png", "d.jpg"), pictures.map { it.sourceName })
+        assertEquals(listOf(1, 3, 5), pictures.map { it.fileIndex })
+
+        /** The same files keep the same numbers whatever else is asked for. */
+        val everything = planDownloads(listOf(withCover), PawFileKind.ALL, { "https://files.example${it.path}" }, numberFromOldest = true)
+        assertEquals(listOf(1, 2, 3, 5), everything.map { it.fileIndex })
+        assertEquals("pack.zip", everything[1].sourceName)
+    }
+
+    @Test
+    fun aCoverThatIsNoAttachmentComesFirst() {
+        val post = PostDomain.default().copy(
+            id = "p",
+            file = FileDomain(name = "cover.jpg", path = "/cover.jpg"),
+            attachments = listOf(
+                AttachmentDomain(server = null, path = "/a.jpg", name = "a.jpg"),
+                AttachmentDomain(server = null, path = "/b.jpg", name = "b.jpg"),
+            ),
+        )
+
+        val planned = planDownloads(listOf(post), PawFileKind.ALL, { "https://files.example${it.path}" }, numberFromOldest = true)
+        assertEquals(listOf("cover.jpg" to 1, "a.jpg" to 2, "b.jpg" to 3), planned.map { it.sourceName to it.fileIndex })
+    }
+
+    @Test
     fun previewStripsMarkup() {
         val post = PostDomain.default().copy(
             substring = null,
