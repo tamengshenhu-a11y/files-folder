@@ -151,13 +151,14 @@ data class UploadProgress(
  *
  * Nothing waits for good: on Android 14 and later the sending runs as a
  * user-initiated transfer job when the app is on the screen
- * ([TransferJobs], no daily time limit); otherwise in a foreground worker,
- * which Android 15 and later stop after 6 hours a day (the app says so and
- * goes on when it is opened). A request to send is never lost ([kick]), a
- * cut-off pass goes on after a few minutes (never hours), a file that gets no
- * answer for 10 minutes is tried again later instead of holding the rest,
- * and a check every 15 minutes starts the sending when files wait and
- * nothing sends ([VaultUploadCheckWorker]).
+ * ([TransferJobs], no daily time limit); otherwise in a worker: a foreground
+ * one where Android allows it ([ForegroundPermit]: on the screen, battery use
+ * unrestricted, before Android 12), else a plain one that Android stops after
+ * some minutes and WorkManager starts again. A request to send is never lost
+ * ([kick]), a cut-off pass goes on after a few minutes (never hours), a file
+ * that gets no answer for 10 minutes is tried again later instead of holding
+ * the rest, and a check every 15 minutes starts the sending when files wait
+ * and nothing sends ([VaultUploadCheckWorker]).
  */
 @Singleton
 class VaultUploader @Inject constructor(
@@ -245,6 +246,8 @@ class VaultUploader @Inject constructor(
     @Volatile private var lastEnd: String? = null
     /** The last pass stopped for something only the person can do (sign in, open the vault): no pass by itself until then. */
     @Volatile private var needsPerson = false
+    /** The person stopped the sending from the task manager: nothing starts by itself until they open the app or ask. */
+    @Volatile private var heldByPerson = state.getBoolean(KEY_HELD_BY_PERSON, false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Files going up now, by path. */
@@ -273,7 +276,8 @@ class VaultUploader @Inject constructor(
     }
 
     init {
-        session.onKeyChanged { if (session.key() != null) kick() }
+        /** The vault was opened (the person typed the passphrase): what waits goes now. */
+        session.onKeyChanged { if (session.key() != null) kick(force = true) }
     }
 
     /**
@@ -287,30 +291,61 @@ class VaultUploader @Inject constructor(
         pending.set(true)
         wake.trySend(Unit)
         if (force) nudge.trySend(Unit)
+        /** Stopped by the person: the files wait until they open the app or ask ([appShown], [sendNow]). */
+        if (heldByPerson) return
         if (TransferJobs.offer(context, waitingBytes.get(), force)) return
         /**
-         * One asked for moments ago and not started yet: it will see the
-         * files. No worker runs: a new request replaces any that waits (one
-         * Android holds back, or one that never started), so it runs now.
-         * While one runs, the new one follows it.
+         * A worker runs (its pass takes the files), or one was asked for
+         * moments ago and has not started yet: nothing more. Else a new
+         * request replaces any that waits (one Android holds back, or one
+         * that never started), so it runs now.
          */
-        val policy = when (gate.ask(System.currentTimeMillis(), force, workers.get())) {
-            KickGate.Ask.NONE -> return
-            KickGate.Ask.REPLACE -> ExistingWorkPolicy.REPLACE
-            KickGate.Ask.APPEND -> ExistingWorkPolicy.APPEND_OR_REPLACE
-        }
-        val request = OneTimeWorkRequestBuilder<VaultUploadWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+        if (gate.ask(System.currentTimeMillis(), force, workers.get()) == KickGate.Ask.NONE) return
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, workRequest())
     }
 
-    /** "今すぐ送信": files Drive refused before are tried again too. */
+    /** A request for a worker now (the network permitting). */
+    private fun workRequest() = OneTimeWorkRequestBuilder<VaultUploadWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .apply {
+            /**
+             * Expedited: it starts at once. Before Android 12 WorkManager runs
+             * expedited work in a foreground service by itself, so not when
+             * Android refused one: the worker then runs plain.
+             */
+            if (Build.VERSION.SDK_INT >= ForegroundRule.BACKGROUND_LIMIT_SDK || ForegroundPermit.mayStart(context)) {
+                setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
+        }
+        .build()
+
+    /**
+     * Android refused a worker its foreground service: that worker ends at
+     * once (WorkManager would keep it as foreground without the service, out
+     * of Android's reach) and this one runs plain in its place.
+     */
+    internal fun runAgainPlain() {
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, workRequest())
+    }
+
+    /** "今すぐ送信": files Drive refused before are tried again too, and a stop by the person ends. */
     fun sendNow() {
         refused.clear()
         soonStreak.set(0)
+        release()
         kick(force = true)
+    }
+
+    /** The person's stop ([stoppedBySystem]) ends: they opened the app or asked to send. */
+    private fun release() {
+        if (!heldByPerson) return
+        heldByPerson = false
+        state.edit().putBoolean(KEY_HELD_BY_PERSON, false).apply()
+    }
+
+    /** After the person allowed Google again (or the vault was looked for): a pass stopped for them goes now. */
+    fun personActed() {
+        if (needsPerson) kick(force = true)
     }
 
     /**
@@ -318,6 +353,8 @@ class VaultUploader @Inject constructor(
      * resets the 6 hours of a foreground service), so what waits goes now.
      */
     fun appShown() {
+        ForegroundPermit.shown(context)
+        release()
         if (notice != null) {
             notice = null
             _progress.value = _progress.value.copy(notice = null)
@@ -335,7 +372,7 @@ class VaultUploader @Inject constructor(
      */
     internal suspend fun check() = withContext(Dispatchers.IO) {
         refreshCounts()
-        if (waitingFiles.get() == 0 || session.key() == null || needsPerson) return@withContext
+        if (waitingFiles.get() == 0 || session.key() == null || needsPerson || heldByPerson) return@withContext
         blockedAt()?.let { until ->
             scheduleAt(until)
             return@withContext
@@ -358,7 +395,7 @@ class VaultUploader @Inject constructor(
         /** Done, or stopped for something only the person can fix. */
         data object Done : PassEnd
 
-        /** Cut off (network, Drive busy): WorkManager tries again soon. */
+        /** Cut off (network, Drive busy): goes on by itself in a few minutes ([retryDelay]). */
         data object Soon : PassEnd
 
         /** A limit is full: go on at [time]. */
@@ -378,11 +415,12 @@ class VaultUploader @Inject constructor(
         while (true) {
             if (!pass.tryLock()) {
                 if (!byJob) return PassEnd.Elsewhere
-                handover = true
-                wake.trySend(Unit)
-                pass.lock()
+                /** The worker's pass starts nothing new and ends; never left on if the job stops meanwhile. */
+                pass.lockWhile { waiting ->
+                    handover = waiting
+                    if (waiting) wake.trySend(Unit)
+                }
             }
-            if (byJob) handover = false
             val end = try {
                 val wifi = wifiLock()
                 try {
@@ -398,7 +436,7 @@ class VaultUploader @Inject constructor(
                 pass.unlock()
             }
             /** Files that came while it ended (after its last look) go now, not at the next kick. */
-            if (end != PassEnd.Done || (!byJob && handover) || !pending.get()) return end
+            if (!SendTiming.passAgain(end == PassEnd.Done, needsPerson, !byJob && handover, pending.get())) return end
         }
     }
 
@@ -413,7 +451,7 @@ class VaultUploader @Inject constructor(
             PassEnd.Soon -> now + retryDelay()
             is PassEnd.At -> end.time
             PassEnd.Done -> when {
-                (!byJob && TransferJobs.active) || waitingFiles.get() == 0 || needsPerson -> null
+                (!byJob && TransferJobs.active) || waitingFiles.get() == 0 || needsPerson || heldByPerson -> null
                 /** Files that failed in this pass (or wait for a download to finish): tried again in a few minutes. */
                 outbox.ready().any { it.absolutePath !in refused } -> now + FOLLOW_UP_MS
                 else -> null
@@ -441,20 +479,36 @@ class VaultUploader @Inject constructor(
     /** Something waits to be looked at (a kick since the last pass looked). */
     internal fun hasPending(): Boolean = pending.get()
 
+    /** The last pass stopped for something only the person can do: no pass by itself until they act. */
+    internal fun waitsForPerson(): Boolean = needsPerson
+
+    /** The person stopped the sending from the task manager. */
+    internal fun heldByPerson(): Boolean = heldByPerson
+
+    /** A pass runs now (the transfer job's or a worker's). */
+    internal fun passRunning(): Boolean = pass.isLocked
+
     /** Encrypted bytes sent since the app started. */
     internal fun sentSinceStart(): Long = sentTotal.get()
 
     /** When a limit keeps every upload waiting: until then (ms since 1970); null when none does. */
     internal fun blockedAt(): Long? = blockedUntil.takeIf { it > System.currentTimeMillis() }
 
-    /** A worker started: the next [kick] asks for one again. */
+    /** A worker started: the next [kick] after it ends asks for one again. */
     internal fun workerStarted() {
         workers.incrementAndGet()
         gate.started()
     }
 
-    internal fun workerEnded() {
-        workers.decrementAndGet()
+    /**
+     * A worker ended. Kicks while it ran asked for nothing ([KickGate]):
+     * when the last one ends and files came at its very end (after its pass
+     * looked), a new pass is asked for. [askAgain] is false when it set a
+     * run for later (a cut, a limit) or Android stopped it (WorkManager runs
+     * it again).
+     */
+    internal fun workerEnded(askAgain: Boolean) {
+        if (workers.decrementAndGet() == 0 && askAgain) askIfWaiting()
     }
 
     /**
@@ -462,7 +516,11 @@ class VaultUploader @Inject constructor(
      * last look) goes to a worker.
      */
     internal fun jobEnded() {
-        if (pending.get()) kick()
+        askIfWaiting()
+    }
+
+    private fun askIfWaiting() {
+        if (pending.get() && !needsPerson && !heldByPerson && blockedAt() == null) kick()
     }
 
     private fun noteEnd(text: String) {
@@ -479,10 +537,17 @@ class VaultUploader @Inject constructor(
         if (reason == WorkInfo.STOP_REASON_CANCELLED_BY_APP || reason == WorkInfo.STOP_REASON_NOT_STOPPED) return
         noteEnd("Android が止めました（${stopReasonText(reason, byJob)}）")
         val told = when (reason) {
-            WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT ->
-                "Android の制限（バックグラウンドでのデータ送信は 1 日 6 時間まで）で送信が止まりました。アプリを開くと続きを送ります" +
+            WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> {
+                /** No foreground service until the app is opened: the workers run plain meanwhile. */
+                ForegroundPermit.refused(context)
+                "Android の制限（閉じている間の通知付きの送信は 1 日 6 時間まで）に達しました。閉じている間は少しずつ送り、アプリを開くとまとめて送ります" +
                     if (TransferJobs.supported()) "（開いている間に始めた送信には、この時間制限がありません）。" else "。"
-            WorkInfo.STOP_REASON_USER -> "送信がタスク マネージャーから止められました。「今すぐ送信」で再開します。"
+            }
+            WorkInfo.STOP_REASON_USER -> {
+                heldByPerson = true
+                state.edit().putBoolean(KEY_HELD_BY_PERSON, true).apply()
+                "送信がタスク マネージャーから止められました。「今すぐ送信」を押すか、次にアプリを開いたときに再開します。"
+            }
             else -> null
         } ?: return
         notice = told
@@ -490,7 +555,7 @@ class VaultUploader @Inject constructor(
         if (reason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) showPaused(told)
     }
 
-    /** A plain notification (no service needed): tapping it opens the app, and the sending goes on. */
+    /** A plain notification (no service needed): tapping it opens the app, and the sending goes on at full pace. */
     private fun showPaused(text: String) {
         runCatching {
             ensureChannel(context)
@@ -499,8 +564,8 @@ class VaultUploader @Inject constructor(
             }
             val notification = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("送信を一時停止しています")
-                .setContentText("タップするとアプリが開き、続きを送ります")
+                .setContentTitle("閉じている間は少しずつ送信しています")
+                .setContentText("タップするとアプリが開き、まとめて送ります")
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .apply { if (open != null) setContentIntent(open) }
@@ -529,6 +594,9 @@ class VaultUploader @Inject constructor(
         if (session.key() == null || session.place == null) {
             problem = "保管庫が開かれていません（パスフレーズ待ち）。ファイルは端末内で待機しています。"
             needsPerson = true
+            /** Looked at: nothing goes before the vault is opened, which asks again ([VaultSession.onKeyChanged]). */
+            pending.set(false)
+            wake.tryReceive()
             publish(running = false)
             noteEnd("保管庫が開かれていないため送れません")
             return@coroutineScope PassEnd.Done
@@ -1171,6 +1239,7 @@ class VaultUploader @Inject constructor(
         private const val MIN_LATER_MS = 60_000L
         private const val KEY_BLOCKED_UNTIL = "blocked_until"
         private const val KEY_BLOCKED_MESSAGE = "blocked_message"
+        private const val KEY_HELD_BY_PERSON = "held_by_person"
 
         private fun clock(time: Long): String = SimpleDateFormat("M/d HH:mm", Locale.JAPAN).format(Date(time))
 
@@ -1233,21 +1302,49 @@ class VaultUploadWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         uploader.workerStarted()
+        /** Whether files that came at its very end get a new pass when it ends ([VaultUploader.workerEnded]). */
+        var askAgain = false
         try {
-            /** The transfer job sends now; it looks at the outbox once more before it ends. */
-            if (TransferJobs.active) return Result.success()
+            /**
+             * The transfer job, or another worker, sends now: its pass takes
+             * the files and looks once more before it ends. No foreground
+             * service for nothing.
+             */
+            if (TransferJobs.active || uploader.passRunning()) {
+                askAgain = true
+                return Result.success()
+            }
+            /** The person stopped the sending: it waits for them ([VaultUploader.sendNow], the app opened). */
+            if (uploader.heldByPerson()) return Result.success()
             uploader.blockedAt()?.let { until ->
                 /** A limit is full: no notification, nothing sent; a run is set for when it frees up. */
                 uploader.scheduleAt(until)
                 return Result.success()
             }
-            runCatching { setForeground(info(UploadProgress(running = true))) }
+            /**
+             * A foreground service only where Android allows one: a worker
+             * refused one is kept by WorkManager as foreground all the same,
+             * out of reach of Android's stops and frozen with the app while it
+             * holds the sending. Else it runs plain: Android stops it after
+             * some minutes and WorkManager starts it again.
+             */
+            val foreground = ForegroundPermit.mayStart(applicationContext)
+            if (foreground && !show(UploadProgress(running = true))) {
+                ForegroundPermit.refused(applicationContext)
+                uploader.runAgainPlain()
+                return Result.success()
+            }
             var lastShown = 0L
+            /**
+             * A plain worker stays plain: when the app comes on the screen the
+             * transfer job takes over (Android 14+), or the next start after
+             * Android stops it gets a foreground service.
+             */
             val end = uploader.runPasses(byJob = false) { progress ->
                 val now = System.currentTimeMillis()
-                if (now - lastShown > 1_000) {
+                if (foreground && now - lastShown > 1_000) {
                     lastShown = now
-                    runCatching { setForeground(info(progress)) }
+                    show(progress)
                 }
             }
             uploader.cleanTemp()
@@ -1257,15 +1354,19 @@ class VaultUploadWorker @AssistedInject constructor(
              * sending that stopped for good. Last, as nothing suspends after it.
              */
             uploader.nextRunAfter(end)?.let { uploader.scheduleAt(it) }
+            /** Not after a cut or a limit: those wait for the run just set. */
+            askAgain = end == VaultUploader.PassEnd.Done || end == VaultUploader.PassEnd.Elsewhere
             return Result.success()
         } catch (stopped: CancellationException) {
-            /** Android stopped it (6 hours a day of a foreground service from Android 15, a quota): WorkManager runs it again. */
+            /** Android stopped it (its time as a job, 6 hours a day of a foreground service from Android 15, a quota): WorkManager runs it again. */
             if (isStopped) uploader.stoppedBySystem(stopReason, byJob = false)
             throw stopped
         } finally {
-            uploader.workerEnded()
+            uploader.workerEnded(askAgain)
         }
     }
+
+    private suspend fun show(progress: UploadProgress): Boolean = runCatching { setForeground(info(progress)) }.isSuccess
 
     override suspend fun getForegroundInfo(): ForegroundInfo = info(UploadProgress(running = true))
 

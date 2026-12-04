@@ -2,9 +2,12 @@ package su.afk.kemonos.vault.shell
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,11 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -60,6 +66,7 @@ import su.afk.kemonos.vault.crypto.PassphraseWrap
 import su.afk.kemonos.vault.drive.DriveAuthProblem
 import su.afk.kemonos.vault.drive.DriveAuthorization
 import su.afk.kemonos.vault.drive.GoogleDriveTokens
+import su.afk.kemonos.vault.store.ForegroundPermit
 import su.afk.kemonos.vault.store.UploadProgress
 import su.afk.kemonos.vault.store.VaultCache
 import su.afk.kemonos.vault.store.VaultIndex
@@ -108,8 +115,9 @@ class VaultViewModel @Inject constructor(
         _cacheUsed.value = cache.usedBytes()
     }
 
+    /** Looks for the vault; ready again (Google allowed, say), a sending stopped for the person goes on. */
     fun probe() {
-        viewModelScope.launch { session.probe() }
+        viewModelScope.launch { if (session.probe() is VaultStatus.Ready) uploader.personActed() }
     }
 
     fun chooseAccount(email: String) {
@@ -404,6 +412,49 @@ private fun Registration(reg: su.afk.kemonos.vault.drive.DriveRegistration, lead
     }
 }
 
+/**
+ * Battery use left "optimised": while the app is closed Android does not let
+ * the sending start its foreground service (Android 12 and later), so it runs
+ * a few minutes at a time. "Unrestricted" lets it (from Android 15 up to 6
+ * hours a day). Shown until the person sets it.
+ */
+@Composable
+private fun BatteryHint() {
+    val context = LocalContext.current
+    var unrestricted by remember { mutableStateOf(ForegroundPermit.unrestricted(context)) }
+    /** Back from Android's settings: looked at again. */
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { unrestricted = ForegroundPermit.unrestricted(context) }
+    /** Before Android 12 a closed app may start one anyway. */
+    if (unrestricted || android.os.Build.VERSION.SDK_INT < su.afk.kemonos.vault.store.ForegroundRule.BACKGROUND_LIMIT_SDK) return
+    Step(
+        "閉じている間の送信",
+        "電池の使用が「最適化」のままだと、アプリを閉じている間の送信は Android の省電力の制限で少しずつになります。" +
+            "「制限なし」にすると、閉じている間も通知を出して続けて送ります（Android 15 以降は 1 日 6 時間まで。残りはアプリを開くとまとめて送ります）。",
+    ) {
+        Button(onClick = { openBatterySetting(context) }) { Text("電池の使用を「制限なし」にする") }
+    }
+}
+
+/** Android's question "always run in the background?", else its battery settings. */
+private fun openBatterySetting(context: Context) {
+    val app = Uri.parse("package:${context.packageName}")
+    val tries = listOf(
+        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app),
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app),
+    )
+    for (intent in tries) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (missing: ActivityNotFoundException) {
+            /** Not on this phone: the next one. */
+        } catch (refused: SecurityException) {
+            /** Not allowed here: the next one. */
+        }
+    }
+}
+
 @Composable
 private fun Step(title: String, body: String, actions: @Composable () -> Unit) {
     Card {
@@ -481,6 +532,7 @@ private fun ReadyVault(
         Button(onClick = vm::uploadNow) { Text("今すぐ送信") }
         OutlinedButton(onClick = vm::refresh, enabled = !syncing) { Text(if (syncing) "読み直し中…" else "ドライブから読み直す") }
     }
+    BatteryHint()
     ImportCard(vm)
     Step(
         "端末内のキャッシュ",

@@ -18,6 +18,7 @@ import su.afk.kemonos.preferences.ui.IUiSettingsWriter
 import su.afk.kemonos.vault.files.VaultDirectory
 import su.afk.kemonos.vault.files.VaultRoot
 import su.afk.kemonos.vault.store.TransferJobs
+import su.afk.kemonos.vault.store.VaultImporter
 import su.afk.kemonos.vault.store.VaultSession
 import su.afk.kemonos.vault.store.VaultUploader
 import javax.inject.Inject
@@ -43,6 +44,9 @@ class VaultApp : Application(), Configuration.Provider {
 
     @Inject
     lateinit var uploader: VaultUploader
+
+    @Inject
+    lateinit var importer: VaultImporter
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -73,7 +77,8 @@ class VaultApp : Application(), Configuration.Provider {
     /**
      * Whether the app is on the screen: only then may the long transfer job
      * start (Android 14+), and coming back resets Android's daily time for
-     * foreground services, so what waits is sent at once.
+     * foreground services, so what waits (and a requested import) goes on at
+     * once at full pace.
      */
     private fun watchScreen() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -83,6 +88,7 @@ class VaultApp : Application(), Configuration.Provider {
                 if (started++ == 0) {
                     TransferJobs.visible = true
                     uploader.appShown()
+                    importer.appShown()
                 }
             }
 

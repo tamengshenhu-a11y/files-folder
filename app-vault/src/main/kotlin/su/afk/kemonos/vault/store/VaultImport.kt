@@ -14,6 +14,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
@@ -267,11 +268,32 @@ class VaultImporter @Inject constructor(
         startWorker()
     }
 
-    private fun startWorker() {
+    private fun startWorker(policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
         val request = OneTimeWorkRequestBuilder<VaultImportWorker>()
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .apply {
+                /** Before Android 12 expedited work runs in a foreground service by itself: not when Android refused one. */
+                if (Build.VERSION.SDK_INT >= ForegroundRule.BACKGROUND_LIMIT_SDK || ForegroundPermit.mayStart(context)) {
+                    setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                }
+            }
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
+    }
+
+    /**
+     * Android refused a worker its foreground service: that one ends at once
+     * (WorkManager would keep it as foreground without the service, out of
+     * Android's reach) and a plain one goes on in its place.
+     */
+    internal fun runAgainPlain() = startWorker(ExistingWorkPolicy.REPLACE)
+
+    /**
+     * The app came on the screen: a requested import goes into the transfer
+     * job (Android 14+, no daily time limit). One a plain worker runs moves
+     * there when Android stops that worker.
+     */
+    fun appShown() {
+        if (pendingRequest() != null && !TransferJobs.active) TransferJobs.offer(context, 0, force = true)
     }
 
     fun cancel() {
@@ -776,17 +798,41 @@ class VaultImportWorker @AssistedInject constructor(
         importer.adoptEarlier(inputData.getString(VaultImporter.KEY_URI))
         /** The transfer job runs it (or ran it already): nothing to do here. */
         if (TransferJobs.active || !importer.busy()) return Result.success()
-        runCatching { setForeground(info(ImportProgress(running = true))) }
+        /**
+         * A foreground service only where Android allows one ([ForegroundPermit]);
+         * else a plain run, which Android stops after some minutes and
+         * WorkManager starts again (the import goes on where it was).
+         */
+        val foreground = ForegroundPermit.mayStart(applicationContext)
+        if (foreground && !show(ImportProgress(running = true))) {
+            ForegroundPermit.refused(applicationContext)
+            importer.runAgainPlain()
+            return Result.success()
+        }
         var lastShown = 0L
-        importer.runPending { progress ->
-            val now = System.currentTimeMillis()
-            if (now - lastShown > 1_000) {
-                lastShown = now
-                runCatching { setForeground(info(progress)) }
+        try {
+            importer.runPending { progress ->
+                val now = System.currentTimeMillis()
+                if (foreground && now - lastShown > 1_000) {
+                    lastShown = now
+                    show(progress)
+                }
             }
+        } catch (stopped: CancellationException) {
+            if (isStopped) {
+                when (stopReason) {
+                    /** The 6 hours of Android 15: plain runs until the app is opened. */
+                    WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> ForegroundPermit.refused(applicationContext)
+                    /** Stopped from the task manager: not resumed by itself. */
+                    WorkInfo.STOP_REASON_USER -> importer.stoppedByPerson()
+                }
+            }
+            throw stopped
         }
         return Result.success()
     }
+
+    private suspend fun show(progress: ImportProgress): Boolean = runCatching { setForeground(info(progress)) }.isSuccess
 
     override suspend fun getForegroundInfo(): ForegroundInfo = info(ImportProgress(running = true))
 

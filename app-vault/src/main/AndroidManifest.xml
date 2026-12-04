@@ -13,6 +13,12 @@
         (a data sync foreground service has 6 hours a day from Android 15).
     -->
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <!--
+        Asks the person (Android's own dialog) to set battery use to unrestricted:
+        only then may the sending start its foreground service while the app is
+        closed (Android 12+). The app is installed from its APK, not a store.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Wi-Fi lock while uploading: keeps Wi-Fi out of power saving with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Wallpaper menu: timed changes at the minute, and again after a restart. -->

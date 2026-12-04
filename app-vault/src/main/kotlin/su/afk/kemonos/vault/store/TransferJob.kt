@@ -9,8 +9,11 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.content.edit
+import androidx.core.content.getSystemService
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -145,6 +148,47 @@ object TransferJobs {
 }
 
 /**
+ * What Android allows a worker now ([ForegroundRule]): a foreground service,
+ * or a plain run. Keeps when Android last refused one or stopped one for its
+ * time limit, until the app is opened again (which gives the hours back).
+ */
+object ForegroundPermit {
+    private const val PREFS = "vault_upload_state"
+    private const val KEY_REFUSED_AT = "foreground_refused_at"
+
+    /** When Android last refused (0: not since the app was last on the screen); read once. */
+    @Volatile private var refusedAt: Long? = null
+
+    private fun refusedAt(context: Context): Long =
+        refusedAt ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_REFUSED_AT, 0L).also { refusedAt = it }
+
+    private fun keep(context: Context, at: Long) {
+        refusedAt = at
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putLong(KEY_REFUSED_AT, at) }
+    }
+
+    /** The person set the app's battery use to unrestricted: Android lets it start one from the background. */
+    fun unrestricted(context: Context): Boolean =
+        context.getSystemService<PowerManager>()?.isIgnoringBatteryOptimizations(context.packageName) == true
+
+    fun mayStart(context: Context): Boolean = ForegroundRule.mayStart(
+        sdk = Build.VERSION.SDK_INT,
+        visible = TransferJobs.visible,
+        unrestricted = unrestricted(context),
+        refusedAt = refusedAt(context),
+        now = System.currentTimeMillis(),
+    )
+
+    /** Android refused one, or stopped one at its time limit: plain workers until the app is opened. */
+    fun refused(context: Context) = keep(context, System.currentTimeMillis())
+
+    /** The app came on the screen: Android allows one again. */
+    fun shown(context: Context) {
+        if (refusedAt(context) != 0L) keep(context, 0L)
+    }
+}
+
+/**
  * The user-initiated transfer job: sends the outbox and runs a requested
  * import, until neither has anything left. Stopped by Android (no network,
  * the system), it is started again by it and goes on where it was; stopped by
@@ -227,6 +271,16 @@ class TransferJobService : JobService() {
             val end = uploader.runPasses(byJob = true) { }
             when (end) {
                 VaultUploader.PassEnd.Done, VaultUploader.PassEnd.Elsewhere -> {
+                    if (uploader.waitsForPerson()) {
+                        /**
+                         * Only the person can go on (open the vault, allow
+                         * Google again): no pass by itself. An import may still
+                         * copy: a look a minute, or at once when they act.
+                         */
+                        if (!importer.busy()) break
+                        uploader.waitOrNudge(PERSON_LOOK_MS)
+                        continue
+                    }
                     /** An import still copies: its files come, and go up here. */
                     if (importer.busy() || uploader.hasPending()) {
                         uploader.awaitFiles(IDLE_MS)
@@ -271,5 +325,7 @@ class TransferJobService : JobService() {
         const val SHOW_MS = 1_000L
         /** While an import copies and nothing waits: look again after this (or at once when files come). */
         const val IDLE_MS = 15_000L
+        /** While a pass waits for the person and an import copies: a look this often. */
+        const val PERSON_LOOK_MS = 60_000L
     }
 }
