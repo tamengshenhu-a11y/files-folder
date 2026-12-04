@@ -405,20 +405,39 @@ class BrowseViewModel @Inject constructor(
         loadPreviews(raw)
     }
 
-    /** Moves a file or folder to the Drive trash (a file of a pack: deleted from the pack). */
+    /**
+     * Moves a file or folder to the Drive trash (a file of a pack: deleted
+     * from the pack). The notice says what went, what Drive kept and why.
+     */
     fun trash(entry: Entry) {
         val node = root.nodeOf(entry.path) ?: return
         val packed = su.afk.kemonos.vault.crypto.VaultPack.splitId(node.id) != null
+        val files = if (node.folder) root.index.tree.value?.filesUnder(node.id)?.map { it.id }.orEmpty() else listOf(node.id)
         viewModelScope.launch {
-            val ok = runCatching { root.index.trash(node.id) }.isSuccess
-            if (ok) cache.forget(node.id)
-            _state.update {
-                it.copy(notice = when {
-                    !ok -> "「${entry.name}」を削除できませんでした。通信を確かめてください。"
-                    packed -> "「${entry.name}」を削除しました（まとめて送った小さいファイルの 1 つのため、ドライブのゴミ箱には入りません）。"
-                    else -> "「${entry.name}」を Google ドライブのゴミ箱へ移しました（30 日以内ならドライブから戻せます）。"
-                })
+            /** A folder with much in it may go in pieces: say it is under way. */
+            val under = launch {
+                delay(TRASH_UNDER_WAY_MS)
+                _state.update { it.copy(notice = "「${entry.name}」をゴミ箱へ移しています…") }
             }
+            val outcome = try {
+                Result.success(root.index.trash(node.id))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            under.cancel()
+            val still = root.index.tree.value
+            files.filter { still?.node(it) == null }.forEach { cache.forget(it) }
+            val notice = outcome.fold(
+                onSuccess = { TrashNotice.of(entry.name, packed, it) },
+                onFailure = {
+                    android.util.Log.w(TAG, "trash failed", it)
+                    TrashNotice.failed(entry.name, it)
+                },
+            )
+            outcome.getOrNull()?.takeIf { !it.complete }?.let { android.util.Log.w(TAG, "trash left ${it.left.size} folders", it.refusal) }
+            _state.update { it.copy(notice = notice) }
         }
     }
 
@@ -543,5 +562,7 @@ class BrowseViewModel @Inject constructor(
         const val KEY_POST_COLUMNS = "post_columns"
         const val PREVIEW_LIMIT = 20
         const val TREE_GAP_MS = 800L
+        const val TRASH_UNDER_WAY_MS = 1_500L
+        const val TAG = "PfileBrowse"
     }
 }

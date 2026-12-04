@@ -21,6 +21,7 @@ import su.afk.kemonos.vault.crypto.MasterKey
 import su.afk.kemonos.vault.crypto.PackDirectory
 import su.afk.kemonos.vault.crypto.VaultPack
 import su.afk.kemonos.vault.drive.DriveEntry
+import su.afk.kemonos.vault.drive.DriveHttpException
 import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import javax.inject.Inject
@@ -245,26 +246,71 @@ class VaultIndex @Inject constructor(
      * Moves an item (and what is in it) to the Drive trash; it can be put back
      * from Drive for 30 days. A member of a pack is marked deleted in the
      * pack ([VaultPack.DELETED_PROPERTY]); the pack itself goes to the trash
-     * with its last member.
+     * with its last member. An item Drive no longer has counts as gone.
+     *
+     * A folder Drive refuses whole goes in pieces ([TreeTrash]); what Drive
+     * still refuses stays, and the result says so. Failures that are not about
+     * the item (network, sign-in, limits) are thrown.
      */
-    suspend fun trash(id: String) {
-        val (packId, index) = VaultPack.splitId(id) ?: run {
-            session.api.trash(id)
-            remove(id)
-            return
+    suspend fun trash(id: String): TrashResult {
+        VaultPack.splitId(id)?.let { (packId, index) ->
+            trashMembers(packId, setOf(index))
+            return TrashResult()
         }
+        val tree = _tree.value
+        val node = tree?.node(id)
+        if (tree == null || node == null || !node.folder) {
+            try {
+                session.api.trash(id)
+            } catch (missing: DriveHttpException) {
+                if (missing.code != 404) throw missing
+            }
+            remove(id)
+            return TrashResult()
+        }
+        val packsInside = tree.filesUnder(id).mapNotNullTo(HashSet()) { VaultPack.splitId(it.id)?.first }
+        val result = TreeTrash(
+            tree = tree,
+            trashItem = { session.api.trash(it) },
+            trashMembers = ::trashMembers,
+            forget = ::remove,
+        ).run(node)
+        /** Packs whose folder went with them: nothing of them is left here. */
+        if (packsInside.isNotEmpty()) {
+            val still = _tree.value?.allFiles()?.mapNotNullTo(HashSet()) { VaultPack.splitId(it.id)?.first }.orEmpty()
+            (packsInside - still).forEach { packs.remove(it) }
+        }
+        return result
+    }
+
+    /**
+     * Deletes members [indices] of the pack [packId]: they are marked deleted
+     * on Drive, and the pack goes to the trash when none is left.
+     */
+    private suspend fun trashMembers(packId: String, indices: Set<Int>) {
         packLocks.getOrPut(packId) { Mutex() }.withLock {
             val pack = packs[packId]
             if (pack == null) {
-                remove(id)
+                lock.withLock {
+                    var tree = _tree.value
+                    indices.forEach { tree = tree?.minus(VaultPack.memberId(packId, it)) }
+                    _tree.value = tree
+                }
+                persistSoon()
                 return
             }
             /** What Drive has now: another phone may have deleted other members meanwhile. */
             val now = session.api.existing(packId)
             val there = now?.appProperties?.let(VaultPack::deletedOf).orEmpty()
-            val deleted = pack.deleted + there + index
+            val deleted = pack.deleted + there + indices
             val gone = if (now == null || deleted.size >= pack.directory.size) {
-                if (now != null) session.api.trash(packId)
+                if (now != null) {
+                    try {
+                        session.api.trash(packId)
+                    } catch (missing: DriveHttpException) {
+                        if (missing.code != 404) throw missing
+                    }
+                }
                 packs.remove(packId)
                 (0 until pack.directory.size).toSet()
             } else {

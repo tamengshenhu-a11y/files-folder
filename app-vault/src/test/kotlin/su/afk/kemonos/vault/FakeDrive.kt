@@ -68,6 +68,14 @@ class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits
     val tooFastNext = AtomicInteger(0)
     /** The next content PUT is answered with this 4xx (0: none). */
     @Volatile var failNextPut = 0
+    /** Ids whose move to the trash is refused with 403 and this reason (as Drive does for an item the app may not change). */
+    val refuseTrash = ConcurrentHashMap<String, String>()
+
+    /** An item put straight in (a folder, or a file without content), as if this app had made it. */
+    fun seed(id: String, folder: Boolean = false) {
+        val mime = if (folder) "application/vnd.google-apps.folder" else "application/octet-stream"
+        files[id] = Stored(id, buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(id)); put("mimeType", kotlinx.serialization.json.JsonPrimitive(mime)) }, ByteArray(0))
+    }
 
     /** Refusals for a limit, by reason. */
     val refusals = ConcurrentHashMap<String, AtomicInteger>()
@@ -186,6 +194,9 @@ class FakeDrive(private val latencyMs: Long, private val limits: Limits = Limits
                 val stored = files[id] ?: return reply(exchange, 404, """{"error":{"code":404,"errors":[{"reason":"notFound"}]}}""")
                 val change = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject
                 if (change["trashed"]?.jsonPrimitive?.content == "true") {
+                    refuseTrash[id]?.let { reason ->
+                        return reply(exchange, 403, """{"error":{"code":403,"errors":[{"reason":"$reason"}],"message":"$reason"}}""")
+                    }
                     files.remove(id)
                     trashed[id] = stored
                     return reply(exchange, 200, """{"id":"$id"}""")
