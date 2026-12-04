@@ -90,8 +90,10 @@ fun FormatTile(
     size: Dp,
     modifier: Modifier = Modifier,
     badge: TileBadge = TileBadge.NONE,
+    /** Rounding of the corners; a photo grid uses less than a list's icon. */
+    corner: Dp = size / 6,
 ) {
-    val shape = RoundedCornerShape(size / 6)
+    val shape = RoundedCornerShape(corner)
     Box(modifier.size(size)) {
         when {
             isDirectory -> Box(

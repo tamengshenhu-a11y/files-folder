@@ -46,6 +46,31 @@ import javax.inject.Inject
 data class ViewerState(val paths: List<String>, val start: Int)
 
 /**
+ * A folder's own files, one full size at a time (投稿階層).
+ *
+ * @param level the level the files are on: its sort and filter order them.
+ * @param current the file on screen; kept through a new sort or filter.
+ * @param extensions formats in the folder, with counts, for the filter chips.
+ * @param total the folder's own files before the filter.
+ * @param fromGrid opened from the folder's tiles, not from the strip under its row.
+ */
+data class PostViewerState(
+    val folderPath: String,
+    val folderName: String,
+    val level: Level,
+    val files: List<Entry>,
+    val current: String,
+    val extensions: List<Pair<String, Int>>,
+    val total: Int,
+    val fromGrid: Boolean,
+) {
+    val index: Int get() = files.indexOfFirst { it.path == current }.coerceAtLeast(0)
+}
+
+/** The file the post viewer ended on, brought into view where it was opened from. */
+data class PostFocus(val folderPath: String, val file: String, val fromGrid: Boolean)
+
+/**
  * Files lying directly in a folder, shown as a strip under its row.
  * @param more how many of its files did not fit in the strip.
  * @param reversed [files] are the folder's last ones, last first.
@@ -86,6 +111,10 @@ data class BrowseState(
     val upload: UploadProgress = UploadProgress(),
     /** Every folder's strip is in: the rows have their final height, and a kept position can be put back. */
     val previewsReady: Boolean = false,
+    val postViewer: PostViewerState? = null,
+    /** Tiles to a row inside a post (2–4), set by pinching; one choice for every post. */
+    val postColumns: Int = PostColumns.DEFAULT,
+    val postFocus: PostFocus? = null,
 ) {
     val order: SortOrder get() = levels[level].order
     val filter: ListFilter get() = levels[level].filter
@@ -118,6 +147,7 @@ class BrowseViewModel @Inject constructor(
         BrowseState(
             previewReversed = prefs.getBoolean(KEY_PREVIEW_REVERSED, false),
             levels = levelStore.value,
+            postColumns = PostColumns.clamp(prefs.getInt(KEY_POST_COLUMNS, PostColumns.DEFAULT)),
         )
     )
     val state: StateFlow<BrowseState> = _state.asStateFlow()
@@ -131,6 +161,8 @@ class BrowseViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var previewJob: Job? = null
     private var badgeJob: Job? = null
+    /** The post viewer's folder, all of its own files: a new sort or filter needs no new listing. */
+    private var postDirect: List<Entry> = emptyList()
 
     init {
         viewModelScope.launch {
@@ -155,6 +187,7 @@ class BrowseViewModel @Inject constructor(
             levelStore.settings.collect { levels ->
                 _state.update { it.copy(levels = levels) }
                 publish()
+                refreshPostViewer(relist = false)
                 loadPreviews(raw)
             }
         }
@@ -194,6 +227,7 @@ class BrowseViewModel @Inject constructor(
                 it.withPath(path, current).copy(loading = false, vaultBytes = totals.bytes, vaultFiles = totals.files)
             }
             publish()
+            refreshPostViewer(relist = true)
             loadPreviews(listed)
             loadBadges(listed)
         }
@@ -233,7 +267,7 @@ class BrowseViewModel @Inject constructor(
     /** Opens a folder from elsewhere, such as the result of an unpack. */
     fun show(folder: File) {
         val segments = root.segmentsOf(folder) ?: return
-        _state.update { it.moveTo(segments).copy(viewer = null) }
+        _state.update { it.moveTo(segments).copy(viewer = null, postViewer = null) }
         reload()
     }
 
@@ -266,16 +300,102 @@ class BrowseViewModel @Inject constructor(
         _state.update { it.withPath(path, current) }
     }
 
-    /** A file tapped in a folder's strip. Pictures open in the viewer with all of that folder's pictures. */
-    fun openPreview(folderPath: String, file: Entry) {
-        if (file.family != FormatFamily.IMAGE && file.family != FormatFamily.GIF) return
+    // ---- 投稿階層: a post's files, one full size at a time ----------------------------------
+
+    /**
+     * A file of [folderPath] tapped, in the post's tiles ([fromGrid]) or in the
+     * strip under the folder's row: every file of the folder, in the order and
+     * filter of their level, from [file] on.
+     */
+    fun openPostViewer(folderPath: String, file: Entry, fromGrid: Boolean) {
+        if (file.isDirectory) return
         val t = tree ?: return
         val segments = VaultPaths.segments(folderPath) ?: return
-        val setting = _state.value.levels[levelAt(segments.size)]
-        val pictures = Listing.arrange(list(t, segments).filter { !it.isDirectory }, setting.order, ListFilter())
-            .filter { it.family == FormatFamily.IMAGE || it.family == FormatFamily.GIF }
-        val start = pictures.indexOfFirst { it.path == file.path }.coerceAtLeast(0)
-        _state.update { it.copy(viewer = ViewerState(pictures.map(Entry::path), start)) }
+        val level = levelAt(segments.size)
+        val direct = list(t, segments).filter { !it.isDirectory }
+        postDirect = direct
+        val files = PostFiles.arrange(direct, _state.value.levels[level], mustShow = file.path)
+        _state.update {
+            it.copy(
+                postViewer = PostViewerState(
+                    folderPath = folderPath,
+                    folderName = segments.lastOrNull() ?: it.rootName,
+                    level = level,
+                    files = files,
+                    current = file.path,
+                    extensions = Listing.extensionsIn(direct),
+                    total = direct.size,
+                    fromGrid = fromGrid,
+                ),
+                postFocus = null,
+            )
+        }
+    }
+
+    fun postViewerAt(path: String) = _state.update { s ->
+        val v = s.postViewer
+        if (v == null || v.current == path) s else s.copy(postViewer = v.copy(current = path))
+    }
+
+    /** Back to the posts (or the post's tiles), with the file it ended on in view there. */
+    fun closePostViewer() = _state.update { s ->
+        val v = s.postViewer ?: return@update s
+        s.copy(postViewer = null, postFocus = PostFocus(v.folderPath, v.current, v.fromGrid))
+    }
+
+    fun postFocusShown() = _state.update { it.copy(postFocus = null) }
+
+    fun setPostColumns(columns: Int) {
+        val next = PostColumns.clamp(columns)
+        if (next == _state.value.postColumns) return
+        prefs.edit().putInt(KEY_POST_COLUMNS, next).apply()
+        _state.update { it.copy(postColumns = next) }
+    }
+
+    /** The viewer's sort and filter: those of its files' level, the same as everywhere that level is shown. */
+    private fun viewerLevel(): Level? = _state.value.postViewer?.level
+
+    fun setViewerSort(key: SortKey) { viewerLevel()?.let { level -> levelStore.update(level) { it.pick(key) } } }
+
+    fun toggleViewerExtension(ext: String) {
+        viewerLevel()?.let { level ->
+            levelStore.update(level) { setting ->
+                setting.copy(extensions = if (ext in setting.extensions) setting.extensions - ext else setting.extensions + ext)
+            }
+        }
+    }
+
+    fun clearViewerFilter() { viewerLevel()?.let { level -> levelStore.update(level) { it.copy(extensions = emptySet(), query = "") } } }
+
+    fun applyViewerBelow() { viewerLevel()?.let(levelStore::applyBelow) }
+
+    fun resetViewerLevel() { viewerLevel()?.let(levelStore::reset) }
+
+    /**
+     * The viewer's files again, keeping the file on screen: after a new sort
+     * or filter, or ([relist]) a change in the vault. Closed if its folder is gone.
+     */
+    private fun refreshPostViewer(relist: Boolean) {
+        val v = _state.value.postViewer ?: return
+        if (relist) {
+            val t = tree ?: return
+            val segments = VaultPaths.segments(v.folderPath) ?: return
+            if (t.folderAt(segments) == null) {
+                _state.update { if (it.postViewer?.folderPath == v.folderPath) it.copy(postViewer = null) else it }
+                return
+            }
+            postDirect = list(t, segments).filter { !it.isDirectory }
+        }
+        val direct = postDirect
+        /** A change in the vault keeps the file on screen there; a new filter of the person's own may take it away. */
+        val files = PostFiles.arrange(direct, _state.value.levels[v.level], mustShow = if (relist) v.current else null)
+        val next = v.copy(
+            files = files,
+            current = PostFiles.keep(v.files, v.current, files),
+            extensions = Listing.extensionsIn(direct),
+            total = direct.size,
+        )
+        if (next != v) _state.update { if (it.postViewer?.folderPath == v.folderPath) it.copy(postViewer = next) else it }
     }
 
     fun setPreviewReversed(reversed: Boolean) {
@@ -420,6 +540,7 @@ class BrowseViewModel @Inject constructor(
     private companion object {
         const val KEY_PREVIEW_REVERSED = "preview_reversed"
         const val KEY_VIEW_MODES = "view_modes"
+        const val KEY_POST_COLUMNS = "post_columns"
         const val PREVIEW_LIMIT = 20
         const val TREE_GAP_MS = 800L
     }

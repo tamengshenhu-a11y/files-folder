@@ -95,31 +95,8 @@ fun ImageViewer(
         val pager = rememberPagerState(initialPage = start.coerceIn(0, (paths.size - 1).coerceAtLeast(0))) { paths.size }
         var zoomed by remember { mutableStateOf(false) }
         var chrome by remember { mutableStateOf(true) }
-        val context = LocalContext.current
 
-        /**
-         * The next pictures' encrypted copies come ahead, one at a time, while
-         * this one is looked at: a swipe then shows them with no wait. A new
-         * page stops what is no longer near (a cut-off copy goes on later).
-         */
-        LaunchedEffect(pager, paths) {
-            snapshotFlow { pager.settledPage }.collectLatest { page ->
-                val parts = vaultParts(context)
-                for (step in PREFETCH) {
-                    val path = paths.getOrNull(page + step) ?: continue
-                    if (!VaultPaths.isVirtual(path)) continue
-                    val node = parts.root().nodeOf(path) ?: continue
-                    if (node.size > PREFETCH_MAX_BYTES || parts.cache().isLocal(node.id)) continue
-                    try {
-                        parts.cache().local(node.id)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        /** Offline or gone: the page itself says so when it is reached. */
-                    }
-                }
-            }
-        }
+        PrefetchNeighbours(pager, paths)
 
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(
@@ -172,8 +149,42 @@ fun ImageViewer(
     }
 }
 
+/**
+ * The next pictures' encrypted copies come ahead, one at a time, while this
+ * one is looked at: a swipe then shows them with no wait. A new page stops
+ * what is no longer near (a cut-off copy goes on later).
+ *
+ * @param wanted which of [paths] are worth fetching ahead (pictures, not an archive met on the way).
+ */
 @Composable
-private fun ZoomableImage(
+internal fun PrefetchNeighbours(
+    pager: androidx.compose.foundation.pager.PagerState,
+    paths: List<String>,
+    wanted: (String) -> Boolean = { true },
+) {
+    val context = LocalContext.current
+    LaunchedEffect(pager, paths) {
+        snapshotFlow { pager.settledPage }.collectLatest { page ->
+            val parts = vaultParts(context)
+            for (step in PREFETCH) {
+                val path = paths.getOrNull(page + step) ?: continue
+                if (!VaultPaths.isVirtual(path) || !wanted(path)) continue
+                val node = parts.root().nodeOf(path) ?: continue
+                if (node.size > PREFETCH_MAX_BYTES || parts.cache().isLocal(node.id)) continue
+                try {
+                    parts.cache().local(node.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    /** Offline or gone: the page itself says so when it is reached. */
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ZoomableImage(
     path: String,
     active: Boolean,
     onZoomChange: (Boolean) -> Unit,
@@ -245,8 +256,16 @@ private fun ZoomableImage(
         contentAlignment = Alignment.Center,
     ) {
         val density = LocalDensity.current
-        /** Decoded at twice the screen, at most 4096 px: sharp when zoomed, without running out of memory. */
-        val decode = with(density) { min(4096, (max(maxWidth.toPx(), maxHeight.toPx()) * 2).toInt()) }
+        /**
+         * Decoded at twice the screen, at most 4096 px: sharp when zoomed,
+         * without running out of memory. Measured on the window, not this box:
+         * the box grows and shrinks as the post viewer's bars come and go, and
+         * a new size would be a new request (a flash while it decodes again).
+         */
+        val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+        val screen = max(window.width, window.height).takeIf { it > 0 }
+            ?: with(density) { max(maxWidth.toPx(), maxHeight.toPx()).toInt() }
+        val decode = min(4096, (screen * 2).coerceAtLeast(1))
 
         val context = LocalContext.current
         val vault = VaultPaths.isVirtual(path)

@@ -7,5 +7,12 @@
             android:name="su.afk.kemonos.vault.debug.DebugVaultReceiver"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+        <!-- The post screens on plain files (no vault needed), for emulator checks. -->
+        <activity
+            android:name="su.afk.kemonos.vault.debug.DebugPostGalleryActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/Theme.Kemonos" />
     </application>
 </manifest>

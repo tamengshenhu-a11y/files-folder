@@ -78,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import su.afk.kemonos.vault.files.Entry
 import su.afk.kemonos.vault.files.FormatFamily
+import su.afk.kemonos.vault.files.Level
+import su.afk.kemonos.vault.files.VaultPaths
 import kotlinx.coroutines.flow.debounce
 import su.afk.kemonos.ui.scroll.ScrollMemory
 import su.afk.kemonos.ui.scroll.ScrollSpot
@@ -109,7 +111,7 @@ fun BrowseScreen(
     val context = LocalContext.current
     var searching by rememberSaveable { mutableStateOf(state.filter.query.isNotEmpty()) }
 
-    BackHandler(enabled = state.viewer == null && state.path.isNotEmpty()) { vm.up() }
+    BackHandler(enabled = state.viewer == null && state.postViewer == null && state.path.isNotEmpty()) { vm.up() }
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalWallpaperFolderAction provides onAddWallpaperFolder,
@@ -138,13 +140,17 @@ fun BrowseScreen(
                     IconButton(onClick = vm::refreshFromDrive, enabled = !state.sync.running) {
                         Icon(Icons.Default.Refresh, contentDescription = "Google ドライブから読み直す")
                     }
-                    ViewMenu(
-                        grid = state.grid,
-                        below = state.gridBelow,
-                        onChoose = vm::setView,
-                        previewReversed = state.previewReversed,
-                        onPreviewReversed = vm::setPreviewReversed,
-                    )
+                    if (state.level == Level.FILES) {
+                        ColumnsMenu(columns = state.postColumns, onChoose = vm::setPostColumns)
+                    } else {
+                        ViewMenu(
+                            grid = state.grid,
+                            below = state.gridBelow,
+                            onChoose = vm::setView,
+                            previewReversed = state.previewReversed,
+                            onPreviewReversed = vm::setPreviewReversed,
+                        )
+                    }
                 }
                 if (searching) {
                     OutlinedTextField(
@@ -198,20 +204,34 @@ fun BrowseScreen(
                     body = if (state.filter.isActive) "「${state.level.label}」階層の形式や名前の絞り込みを外すと、${state.totalInFolder} 件すべてが表示されます。"
                     else "上の階層に戻るには、戻る操作か左上のフォルダ名を使います。",
                 )
+                /** Inside a post: its files as tiles, 2–4 to a row by pinching; a file opens full size. */
+                state.level == Level.FILES -> {
+                    val here = VaultPaths.pathOf(state.path)
+                    PostGrid(
+                        entries = state.entries,
+                        columns = state.postColumns,
+                        onColumns = vm::setPostColumns,
+                        badges = state.badges,
+                        /** The same place as this folder's tiles before: a kept position still applies. */
+                        memoryKey = ScrollMemory.folderKey(state.rootPath, state.path, grid = true),
+                        ready = !state.loading && state.entries.isNotEmpty(),
+                        memory = vm.scrollMemory,
+                        focus = state.postFocus?.takeIf { it.fromGrid && it.folderPath == here }?.file,
+                        onFocusShown = vm::postFocusShown,
+                        onOpen = { entry -> if (entry.isDirectory) vm.open(entry) else vm.openPostViewer(here, entry, fromGrid = true) },
+                        menu = { entry, expanded, onDismiss -> EntryMenu(expanded, entry, onDismiss, onUnpack, context) },
+                    )
+                }
                 state.grid -> Grid(state, onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) }, onUnpack, context, vm.scrollMemory)
                 else -> ListBody(
                     state = state,
                     onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) },
-                    onPreview = { folder, file ->
-                        when (file.family) {
-                            FormatFamily.IMAGE, FormatFamily.GIF -> vm.openPreview(folder.path, file)
-                            FormatFamily.ARCHIVE -> onUnpack(File(file.path))
-                            else -> openExternally(context, File(file.path))
-                        }
-                    },
+                    /** A file under a folder's row: every file of that folder, one full size at a time. */
+                    onPreview = { folder, file -> vm.openPostViewer(folder.path, file, fromGrid = false) },
                     onUnpack = onUnpack,
                     context = context,
                     memory = vm.scrollMemory,
+                    onFocusShown = vm::postFocusShown,
                 )
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
@@ -228,6 +248,66 @@ fun BrowseScreen(
             onOpenExternally = { path -> openExternally(context, File(path), chooser = true) },
             onShare = { path -> shareFile(context, File(path)) },
         )
+    }
+
+    state.postViewer?.let { viewer ->
+        PostViewer(
+            viewer = viewer,
+            levels = state.levels,
+            presentLevels = state.presentLevels,
+            badges = state.badges,
+            onCurrent = vm::postViewerAt,
+            onClose = vm::closePostViewer,
+            onPick = vm::setViewerSort,
+            onToggleExtension = vm::toggleViewerExtension,
+            onClearFilter = vm::clearViewerFilter,
+            onApplyBelow = vm::applyViewerBelow,
+            onReset = vm::resetViewerLevel,
+            onAction = { entry ->
+                when {
+                    /** These go to another menu: the viewer closes, so coming back shows the posts. */
+                    entry.family == FormatFamily.ARCHIVE -> {
+                        vm.closePostViewer()
+                        onUnpack(File(entry.path))
+                    }
+                    su.afk.kemonos.vault.layers.LayerFiles.isLayeredName(entry.name) -> {
+                        vm.closePostViewer()
+                        onEditLayers(File(entry.path))
+                    }
+                    else -> openExternally(context, File(entry.path))
+                }
+            },
+            onShare = { entry -> shareFile(context, File(entry.path)) },
+            onOpenExternally = { entry -> openExternally(context, File(entry.path), chooser = true) },
+        )
+    }
+}
+
+/** Tiles to a row inside a post, for those who do not pinch; pinching sets the same. */
+@Composable
+private fun ColumnsMenu(columns: Int, onChoose: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Default.GridView, contentDescription = "1列の数（今は $columns つ）")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text(
+                "1列の数（ピンチでも変えられます）",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            (PostColumns.MIN..PostColumns.MAX).forEach { n ->
+                DropdownMenuItem(
+                    text = { Text("$n つ", fontWeight = if (n == columns) FontWeight.SemiBold else FontWeight.Normal) },
+                    trailingIcon = { if (n == columns) Icon(Icons.Default.Check, contentDescription = "選択中") },
+                    onClick = {
+                        onChoose(n)
+                        open = false
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -289,6 +369,7 @@ private fun ListBody(
     onUnpack: (File) -> Unit,
     context: android.content.Context,
     memory: ScrollMemory? = null,
+    onFocusShown: () -> Unit = {},
 ) {
     val key = ScrollMemory.folderKey(state.rootPath, state.path, grid = false)
     val listState = androidx.compose.runtime.key(key) { androidx.compose.foundation.lazy.rememberLazyListState() }
@@ -358,6 +439,8 @@ private fun ListBody(
                     /** From the strip's own order: the switch flips a moment before the files do. */
                     memoryKey = ScrollMemory.stripKey(entry.path) + if (preview.reversed) "|r" else "",
                     memory = memory,
+                    focus = state.postFocus?.takeIf { !it.fromGrid && it.folderPath == entry.path }?.file,
+                    onFocusShown = onFocusShown,
                 )
             }
             }
@@ -377,6 +460,9 @@ private fun PreviewStrip(
     onMore: () -> Unit,
     memoryKey: String? = null,
     memory: ScrollMemory? = null,
+    /** A file to bring into view: the one the post viewer ended on. */
+    focus: String? = null,
+    onFocusShown: () -> Unit = {},
 ) {
     /**
      * One row state per order: a lazy row keeps its first visible file in view
@@ -392,6 +478,16 @@ private fun PreviewStrip(
             restore = { spot -> rowState.scrollToItem(spot.index.coerceIn(0, preview.files.size), spot.offset) },
             current = { ScrollSpot(rowState.firstVisibleItemIndex, rowState.firstVisibleItemScrollOffset) },
         )
+    }
+    androidx.compose.runtime.LaunchedEffect(focus) {
+        val target = focus ?: return@LaunchedEffect
+        val index = preview.files.indexOfFirst { it.path == target }
+        if (index >= 0) {
+            val info = rowState.layoutInfo
+            val whole = info.visibleItemsInfo.any { it.index == index && it.offset >= 0 && it.offset + it.size <= info.viewportEndOffset }
+            if (!whole) rowState.scrollToItem((index - 1).coerceAtLeast(0))
+        }
+        onFocusShown()
     }
     LazyRow(
         state = rowState,
