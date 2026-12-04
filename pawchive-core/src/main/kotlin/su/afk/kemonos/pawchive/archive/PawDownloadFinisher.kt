@@ -102,8 +102,10 @@ class PawDownloadFinisher @Inject constructor(
         while (waiting.isNotEmpty() && idle < MAX_IDLE_SPINS) {
             if (!stillCurrent()) return passwordNeeded
             val rows = runCatching { downloads.rows(waiting) }.getOrDefault(emptyMap())
-            val urlById = if (rows.values.any { it.status == DownloadManager.STATUS_SUCCESSFUL }) {
-                tracked.observeAll().first().associate { it.downloadId to it.url }
+            /** Only the rows that finished: the tracked list keeps thousands, and this runs every few seconds. */
+            val done = rows.filterValues { it.status == DownloadManager.STATUS_SUCCESSFUL }.keys
+            val urlById = if (done.isNotEmpty()) {
+                tracked.byIds(done).associate { it.downloadId to it.url }
             } else {
                 emptyMap()
             }
@@ -158,7 +160,7 @@ class PawDownloadFinisher @Inject constructor(
                 .map { it.id to localFileOf(it.localUri) }
         }
         if (ready.isEmpty()) return 0
-        val urlById = tracked.observeAll().first().associate { it.downloadId to it.url }
+        val urlById = tracked.byIds(ready.map { it.first }).associate { it.downloadId to it.url }
         var moved = 0
         ready.forEach { (id, local) ->
             ledger.record(urlById[id])
@@ -271,7 +273,7 @@ class PawDownloadFinisher @Inject constructor(
     ): Int {
         val pending = journal.entries()
         if (pending.isEmpty()) return 0
-        val postById = if (onlyPosts == null) emptyMap() else tracked.observeAll().first()
+        val postById = if (onlyPosts == null) emptyMap() else tracked.byIds(pending.keys)
             .associate { it.downloadId to it.postId }
         var resumed = 0
         pending.forEach { (id, path) ->
@@ -296,8 +298,7 @@ class PawDownloadFinisher @Inject constructor(
     suspend fun interruptedPosts(): Set<String> {
         val pending = journal.entries()
         if (pending.isEmpty()) return emptySet()
-        return tracked.observeAll().first()
-            .filter { it.downloadId in pending }
+        return tracked.byIds(pending.keys)
             .mapNotNullTo(HashSet()) { it.postId }
     }
 
@@ -415,8 +416,7 @@ class PawDownloadFinisher @Inject constructor(
     )
 
     suspend fun retryPassword(downloadId: Long, password: String): Boolean {
-        val note = tracked.observeAll().first()
-            .firstOrNull { it.downloadId == downloadId }
+        val note = tracked.byIds(listOf(downloadId)).firstOrNull()
             ?.lastErrorLabel
             ?: return false
         val path = note.removePrefix(PASSWORD_PREFIX).trim()
@@ -437,7 +437,8 @@ class PawDownloadFinisher @Inject constructor(
     }
 
     private suspend fun finishFile(id: Long, file: File, textsFor: PostTexts): Boolean {
-        val item = tracked.observeAll().first().firstOrNull { it.downloadId == id }
+        /** One row, not the whole list: this runs for every finished file. */
+        val item = tracked.byIds(listOf(id)).firstOrNull()
         /** Текст поста нужен только архиву: картинке незачем ходить за комментариями. */
         val postText = if (isArchive(file)) item?.postId?.let { textsFor(it) } else null
         val texts = listOfNotNull(item?.postTitle, postText)

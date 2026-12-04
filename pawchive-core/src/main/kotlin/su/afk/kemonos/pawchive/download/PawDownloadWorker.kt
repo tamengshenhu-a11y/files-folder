@@ -76,6 +76,8 @@ class PawDownloadWorker @AssistedInject constructor(
             }
             return result
         } finally {
+            /** No notification posted after the queue ended. */
+            notes.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             scheduler.markNotRunning(id, name)
         }
     }
@@ -563,7 +565,40 @@ class PawDownloadWorker @AssistedInject constructor(
         return { attachment -> attachment.pawchiveFileUrl(fileHost, scheme) }
     }
 
+    /** When this queue's notification was last posted, and with what. */
+    @Volatile private var shownAt = 0L
+    @Volatile private var shownText: String? = null
+
+    /** A text held back by [NOTE_GAP_MS], posted when the gap is over unless a newer one came first. */
+    private val notes = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    @Volatile private var trailing: kotlinx.coroutines.Job? = null
+
+    /**
+     * The queue's notification, at most every [NOTE_GAP_MS]: it changed with
+     * every file and every countdown second of each queue, some 90 posts a
+     * minute with a few queues, and Android dropped them ("enqueue rate …
+     * Shedding") while each post woke the system. A text held back goes out
+     * when the gap ends, so the last one is always shown.
+     */
     private suspend fun show(notificationId: Int, title: String, text: String) {
+        val full = "$title\n$text"
+        if (full == shownText) return
+        trailing?.cancel()
+        val wait = shownAt + NOTE_GAP_MS - System.currentTimeMillis()
+        if (wait > 0) {
+            trailing = notes.launch {
+                kotlinx.coroutines.delay(wait)
+                post(notificationId, title, text, full)
+            }
+            return
+        }
+        post(notificationId, title, text, full)
+    }
+
+    private suspend fun post(notificationId: Int, title: String, text: String, full: String) {
+        if (isStopped) return
+        shownAt = System.currentTimeMillis()
+        shownText = full
         runCatching {
             setForeground(PawDownloadNotifications.foregroundInfo(appContext, title, text, notificationId))
         }
@@ -595,6 +630,9 @@ class PawDownloadWorker @AssistedInject constructor(
 
     private companion object {
         const val FINISHED_OFFSET = 8_000
+
+        /** A queue's notification is posted at most this often ([show]). */
+        const val NOTE_GAP_MS = 3_000L
 
         /** A wait for a download slot longer than this is said in the notification. */
         const val SLOT_NOTE_AFTER_MS = 3_000L

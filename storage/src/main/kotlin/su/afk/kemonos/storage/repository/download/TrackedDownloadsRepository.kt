@@ -16,6 +16,17 @@ internal class TrackedDownloadsRepository @Inject constructor(
     override fun observeAll(): Flow<List<TrackedDownload>> =
         dao.observeAll().map { items -> items.map(mapper::toDomain) }
 
+    override suspend fun byIds(ids: Collection<Long>): List<TrackedDownload> {
+        if (ids.isEmpty()) return emptyList()
+        /** SQLite takes at most 999 values in one statement. */
+        return ids.distinct().chunked(IDS_PER_QUERY).flatMap { chunk -> dao.byIds(chunk).map(mapper::toDomain) }
+    }
+
+    override suspend fun withErrorLabel(label: String): List<TrackedDownload> =
+        dao.withErrorLabel(label).map(mapper::toDomain)
+
+    override fun changes(): Flow<Unit> = dao.observeCount().map { }
+
     override suspend fun upsert(item: TrackedDownload) {
         dao.upsert(mapper.toEntity(item))
     }
@@ -43,5 +54,9 @@ internal class TrackedDownloadsRepository @Inject constructor(
             lastErrorLabel = lastErrorLabel,
             lastSeenAtMs = lastSeenAtMs,
         )
+    }
+
+    private companion object {
+        const val IDS_PER_QUERY = 500
     }
 }

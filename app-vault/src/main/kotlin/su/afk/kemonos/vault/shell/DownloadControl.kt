@@ -60,8 +60,12 @@ class DownloadControlViewModel @Inject constructor(
         viewModelScope.launch { withContext(Dispatchers.IO) { sweeper.sweepIfIdle(lookInDownloader = true) } }
     }
 
+    /**
+     * One look for the bar and for the sweep below: two collectors of the
+     * plain flow asked the downloaders twice as often.
+     */
     val activity: StateFlow<PawDownloadActivity> = stopper.activity
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PawDownloadActivity(0, 0))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PawDownloadActivity(0, 0))
 
     init {
         /**
@@ -74,7 +78,7 @@ class DownloadControlViewModel @Inject constructor(
          */
         viewModelScope.launch {
             var last = Int.MAX_VALUE
-            stopper.activity.collect { now ->
+            activity.collect { now ->
                 if (now.downloading < last) withContext(Dispatchers.IO) { sweeper.sweepIfIdle() }
                 last = now.downloading
             }

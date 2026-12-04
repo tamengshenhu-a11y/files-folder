@@ -51,6 +51,19 @@ class VaultApp : Application(), Configuration.Provider {
     @Inject
     lateinit var downloads: su.afk.kemonos.download.api.IDownloadUtil
 
+    @Inject
+    lateinit var cache: su.afk.kemonos.vault.store.VaultCache
+
+    /**
+     * Android asks for memory back (another app, a game, needs it): the
+     * heads kept in memory go, as they come back from disk in a moment.
+     * Coil empties its own picture cache by itself.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        cache.trimMemory(level)
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration

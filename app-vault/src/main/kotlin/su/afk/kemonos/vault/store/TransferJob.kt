@@ -239,11 +239,26 @@ class TransferJobService : JobService() {
                     TransferJobs.ended(start)
                     uploader.jobEnded()
                     importer.jobEnded(run.byPerson)
+                    /**
+                     * A download outside a queue that began while this run was
+                     * ending found the job still active and asked for none: a
+                     * new run for it (while the app is on the screen; else the
+                     * next start from the screen takes it up).
+                     */
+                    if (!run.byPerson && downloads.appDownloadsRunning()) {
+                        TransferJobs.offer(applicationContext, estimatedBytes = 0)
+                    }
                 }
             }
         }
         return true
     }
+
+    /**
+     * The network changed (Wi-Fi, a VPN coming and going): transfers find
+     * their own way, and without this Android logged a warning each time.
+     */
+    override fun onNetworkChanged(params: JobParameters) = Unit
 
     override fun onStopJob(params: JobParameters): Boolean {
         val reason = params.stopReason

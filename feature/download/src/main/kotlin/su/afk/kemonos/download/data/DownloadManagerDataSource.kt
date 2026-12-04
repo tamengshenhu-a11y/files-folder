@@ -7,6 +7,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import su.afk.kemonos.download.domain.model.DownloadManagerSnapshot
 import su.afk.kemonos.download.domain.repository.DownloadManagerDataSource
 import su.afk.kemonos.download.inapp.InAppDownloader
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import su.afk.kemonos.utils.DispatcherProvider
 import javax.inject.Inject
@@ -77,6 +80,8 @@ internal class DownloadManagerDataSourceImpl @Inject constructor(
         inApp.rowsWithStatus(active).mapTo(ids) { it.id }
         ids
     }
+
+    override fun changes(): Flow<Unit> = inApp.changes.drop(1).map { }
 
     override suspend fun remove(id: Long): Int = withContext(dispatchers.io) {
         if (inApp.isInApp(id)) inApp.remove(id) else downloadManager.remove(id)

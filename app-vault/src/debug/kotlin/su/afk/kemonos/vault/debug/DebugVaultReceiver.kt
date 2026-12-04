@@ -27,6 +27,8 @@ import javax.inject.Inject
  *   ... --es action loadbench --es file /data/user/0/su.afk.pfile.vault/files/bench/v.mp4 --ei hogs 4 --ei seconds 6
  *       (busy threads standing for a game, beside encryption as sending does it: at normal and at background priority)
  *   ... --es action thumbbench --es dir /data/local/tmp/bench   (small pictures: the old way against [Thumbs], CPU time)
+ *   ... --es action seedtracked --ei count 5000   (finished rows in the tracked list, as weeks of queues leave;
+ *       negative ids, so no downloader or finisher ever touches them)
  *
  * Results go to logcat, tag PfileVaultDebug.
  */
@@ -34,6 +36,8 @@ import javax.inject.Inject
 class DebugVaultReceiver : BroadcastReceiver() {
 
     @Inject lateinit var downloadUtil: IDownloadUtil
+
+    @Inject lateinit var tracked: su.afk.kemonos.storage.api.repository.download.ITrackedDownloadsRepository
 
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
@@ -44,6 +48,8 @@ class DebugVaultReceiver : BroadcastReceiver() {
                     "system" -> system(context, intent)
                     "files" -> files(context)
                     "thumbbench" -> thumbBench(context, intent)
+                    /** Thousands of writes: past what a receiver may take. */
+                    "seedtracked" -> scope.launch { runCatching { seedTracked(intent.getIntExtra("count", 5_000)) }.onFailure { Log.w(TAG, "seedtracked: $it", it) } }
                     /** Longer than a receiver may take: on a thread of its own. */
                     "loadbench" -> Thread { runCatching { loadBench(context, intent) }.onFailure { Log.w(TAG, "loadbench: $it", it) } }.start()
                 }
@@ -53,6 +59,27 @@ class DebugVaultReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+
+    private suspend fun seedTracked(count: Int) {
+        val now = System.currentTimeMillis()
+        repeat(count) { i ->
+            tracked.upsert(
+                su.afk.kemonos.storage.api.repository.download.TrackedDownload(
+                    downloadId = -1_000_000L - i,
+                    url = "https://example.invalid/data/seed/$i.jpg",
+                    fileName = "seed_$i.jpg",
+                    service = "fanbox",
+                    creatorName = "seed",
+                    postId = (i / 4).toString(),
+                    postTitle = "seed post ${i / 4}",
+                    createdAtMs = now - i * 1_000L,
+                    lastStatus = DownloadManager.STATUS_SUCCESSFUL,
+                    lastSeenAtMs = now,
+                ),
+            )
+        }
+        Log.i(TAG, "seedtracked: $count rows")
     }
 
     private suspend fun single(intent: Intent) {

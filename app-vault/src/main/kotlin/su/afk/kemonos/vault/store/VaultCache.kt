@@ -421,6 +421,18 @@ class VaultCache @Inject constructor(
         }
     }
 
+    /**
+     * Memory back to Android ([android.content.ComponentCallbacks2] levels):
+     * the app left the screen, a quarter of the heads stays (going back to it
+     * shows the list at once); in the background list, none.
+     */
+    fun trimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> heads.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> heads.trimToSize(heads.maxSize() / 4)
+        }
+    }
+
     fun clear() {
         prefetchJob?.cancel()
         filesDir.listFiles().orEmpty().forEach { it.delete() }

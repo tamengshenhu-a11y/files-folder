@@ -9,6 +9,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -56,6 +60,16 @@ internal class InAppDownloader @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val rows = ConcurrentHashMap<Long, InAppRow>()
     private val jobs = ConcurrentHashMap<Long, Job>()
+
+    /**
+     * Grows when a row is added, removed or changes its status (not on mere
+     * progress): what watches the running count waits for this instead of
+     * asking every second and a half while nothing runs.
+     */
+    private val changeCount = MutableStateFlow(0L)
+    val changes: StateFlow<Long> = changeCount.asStateFlow()
+
+    private fun noteChange() = changeCount.update { it + 1 }
     private val running = Semaphore(SourcePolitePolicy.MAX_ACTIVE_DOWNLOADS)
     private val log = InAppTransferLog(File(context.filesDir, "inapp-downloads.log"))
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -131,6 +145,7 @@ internal class InAppDownloader @Inject constructor(
         )
         rows[id] = row
         synchronized(log) { log.added(row) }
+        noteChange()
         start(id, turnTaken = turnTaken)
         id
     }
@@ -184,6 +199,7 @@ internal class InAppDownloader @Inject constructor(
             row.localPath?.let(::File)?.takeIf { it.isFile && it.path.startsWith(File(row.destination).parentFile?.path ?: "\u0000") }?.delete()
         }
         synchronized(log) { log.removed(id) }
+        noteChange()
         1
     }
 
@@ -230,7 +246,6 @@ internal class InAppDownloader @Inject constructor(
                     )
                 }
                 is TransferOutcome.Failed -> {
-                    android.util.Log.i(TAG, "download failed: reason=${outcome.reason} '${row.title}'")
                     /** Неудача окончательная: недокачанное во временной папке никому не нужно. */
                     row.partFile.delete()
                     update(id) { it.copy(status = DownloadManager.STATUS_FAILED, reason = outcome.reason, doneBytes = 0L, modifiedAtMs = ended) }
@@ -259,7 +274,10 @@ internal class InAppDownloader @Inject constructor(
                 modifiedAtMs = if (changed) System.currentTimeMillis() else before.modifiedAtMs,
             )
         } ?: return
-        if (changed) synchronized(log) { log.changed(next) }
+        if (changed) {
+            synchronized(log) { log.changed(next) }
+            noteChange()
+        }
     }
 
     private fun update(id: Long, change: (InAppRow) -> InAppRow) {
@@ -268,6 +286,7 @@ internal class InAppDownloader @Inject constructor(
             log.changed(next)
             log.compactIfLarge(rows.values)
         }
+        noteChange()
     }
 
     private fun InAppRow.snapshot(): DownloadManagerSnapshot {

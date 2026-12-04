@@ -4,7 +4,6 @@ import android.app.DownloadManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -111,7 +110,7 @@ internal class DownloadFeeder @Inject constructor(
 
     suspend fun waitingCount(): Int = waiting().size
 
-    private suspend fun waiting(): List<TrackedDownload> = tracked.observeAll().first()
-        .filter { it.lastErrorLabel == WAITING_LABEL }
+    /** Only the waiting rows: asked twice for every file handed over, of thousands kept. */
+    private suspend fun waiting(): List<TrackedDownload> = tracked.withErrorLabel(WAITING_LABEL)
         .sortedWith(compareBy<TrackedDownload>({ it.lastSeenAtMs ?: it.createdAtMs }, { it.createdAtMs }))
 }

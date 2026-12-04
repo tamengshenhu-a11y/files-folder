@@ -12,6 +12,16 @@ internal interface DownloadTaskDao {
     @Query("SELECT * FROM tracked_downloads ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<DownloadTaskEntity>>
 
+    @Query("SELECT * FROM tracked_downloads WHERE downloadId IN (:ids)")
+    suspend fun byIds(ids: List<Long>): List<DownloadTaskEntity>
+
+    @Query("SELECT * FROM tracked_downloads WHERE lastErrorLabel = :label")
+    suspend fun withErrorLabel(label: String): List<DownloadTaskEntity>
+
+    /** Re-run by Room on every change to the table; a count costs nothing to read. */
+    @Query("SELECT COUNT(*) FROM tracked_downloads")
+    fun observeCount(): Flow<Int>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DownloadTaskEntity)
 

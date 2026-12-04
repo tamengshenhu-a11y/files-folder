@@ -54,14 +54,24 @@ object SourceRequestPacer {
  * on 2026-12-01 it answered "429" after five to seven files at one every
  * 1.3 s, on two phones. A fixed gap meant a pause after every handful of
  * files; this one settles where the server stops asking.
+ *
+ * After a "busy" the gap stays at least where that answer put it for
+ * [holdMs]. Without this, a calm run took it back to the base within a
+ * minute and the server said "busy" again: on 2026-12-05 that made seven
+ * two-minute pauses in fifteen minutes (about six files a minute, against
+ * thirty once it settled).
  */
 class AdaptiveGap(
     private val baseMs: Long,
     private val maxMs: Long = 6_000L,
     private val calmAfter: Int = 5,
+    private val holdMs: Long = HOLD_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     @Volatile private var gapMs = baseMs
     private var calm = 0
+    private var floorMs = baseMs
+    private var floorUntilMs = Long.MIN_VALUE
 
     fun currentMs(): Long = gapMs
 
@@ -69,14 +79,22 @@ class AdaptiveGap(
     fun busy() {
         calm = 0
         gapMs = minOf(maxMs, gapMs * 3 / 2)
+        floorMs = gapMs
+        floorUntilMs = clockMs() + holdMs
     }
 
     @Synchronized
     fun went() {
-        if (gapMs <= baseMs) return
+        val floor = if (clockMs() < floorUntilMs) floorMs else baseMs
+        if (gapMs <= floor) return
         if (++calm >= calmAfter) {
             calm = 0
-            gapMs = maxOf(baseMs, gapMs * 4 / 5)
+            gapMs = maxOf(floor, gapMs * 4 / 5)
         }
+    }
+
+    companion object {
+        /** How long a "busy" keeps the gap from narrowing again. */
+        const val HOLD_MS = 10 * 60_000L
     }
 }
