@@ -78,7 +78,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.AssistChip
 import su.afk.kemonos.vault.files.Entry
@@ -901,7 +900,6 @@ private fun ZipViewChip(view: ZipView, onChoose: (ZipView) -> Unit) {
             onClick = { open = true },
             label = { Text("zip: ${view.label}") },
             leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
             modifier = Modifier.semantics { contentDescription = "zip の扱い（今は「${view.title}」）" },
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
