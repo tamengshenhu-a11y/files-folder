@@ -15,6 +15,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextAlign
 import su.afk.kemonos.vault.files.ViewMode
 import androidx.compose.foundation.horizontalScroll
@@ -76,6 +78,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material3.AssistChip
 import su.afk.kemonos.vault.files.Entry
 import su.afk.kemonos.vault.files.FormatFamily
 import su.afk.kemonos.vault.files.Level
@@ -172,6 +177,9 @@ fun BrowseScreen(
                     onClearFilter = vm::clearFilter,
                     onApplyBelow = vm::applyBelow,
                     onReset = vm::resetLevel,
+                    trailing = if (state.zipViewApplies) {
+                        { ZipViewChip(view = state.zipView, onChoose = vm::setZipView) }
+                    } else null,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -179,6 +187,14 @@ fun BrowseScreen(
 
         VaultBanners(state)
         state.notice?.let { notice -> NoticeBar(notice, state.noticeFolder, onDismiss = vm::dismissNotice) }
+        if (state.level == Level.FILES && state.zipView == ZipView.BUTTONS && state.hereZips.isNotEmpty()) {
+            val here = VaultPaths.pathOf(state.path)
+            ZipSwitch(
+                zips = state.hereZips,
+                shown = (state.hereScope as? PostScope.Zip)?.path,
+                onShow = { zip -> vm.showZip(here, zip) },
+            )
+        }
 
         Box(Modifier.weight(1f)) {
             when {
@@ -206,7 +222,7 @@ fun BrowseScreen(
                         onColumns = vm::setPostColumns,
                         badges = state.badges,
                         /** The same place as this folder's tiles before: a kept position still applies. */
-                        memoryKey = ScrollMemory.folderKey(state.rootPath, state.path, grid = true),
+                        memoryKey = ScrollMemory.folderKey(state.rootPath, state.path, grid = true) + PostZips.memoryTag(state.hereScope),
                         ready = !state.loading && state.entries.isNotEmpty(),
                         memory = vm.scrollMemory,
                         focus = state.postFocus?.takeIf { it.fromGrid && it.folderPath == here }?.file,
@@ -215,7 +231,14 @@ fun BrowseScreen(
                         menu = { entry, expanded, onDismiss -> EntryMenu(expanded, entry, onDismiss, onUnpack, context) },
                     )
                 }
-                state.grid -> Grid(state, onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) }, onUnpack, context, vm.scrollMemory)
+                state.grid -> Grid(
+                    state,
+                    onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) },
+                    onUnpack,
+                    context,
+                    vm.scrollMemory,
+                    onZip = vm::openZip,
+                )
                 else -> ListBody(
                     state = state,
                     onOpen = { entry -> openEntry(entry, vm, onUnpack, onEditLayers, context) },
@@ -225,6 +248,7 @@ fun BrowseScreen(
                     context = context,
                     memory = vm.scrollMemory,
                     onFocusShown = vm::postFocusShown,
+                    onZip = { post, zip -> vm.toggleZip(post.path, zip.path) },
                 )
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
@@ -363,6 +387,8 @@ private fun ListBody(
     context: android.content.Context,
     memory: ScrollMemory? = null,
     onFocusShown: () -> Unit = {},
+    /** A zip's button beside a post's name ([ZipView.BUTTONS]). */
+    onZip: (post: Entry, zip: PostZip) -> Unit = { _, _ -> },
 ) {
     val key = ScrollMemory.folderKey(state.rootPath, state.path, grid = false)
     val listState = androidx.compose.runtime.key(key) { androidx.compose.foundation.lazy.rememberLazyListState() }
@@ -399,13 +425,27 @@ private fun ListBody(
                         badge = state.badges[entry.path] ?: TileBadge.NONE,
                     )
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                        Text(
-                            entry.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 2,
-                            /** MiddleEllipsis only works on one line; on two it clips without a mark. */
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val zips = state.postZips[entry.path].orEmpty()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                entry.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 2,
+                                /** MiddleEllipsis only works on one line; on two it clips without a mark. */
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            /** Beside the post's name, one per zip: the strip under the row switches to it. */
+                            if (zips.isNotEmpty()) {
+                                ZipButtons(
+                                    zips = zips,
+                                    shown = state.zipShown[entry.path],
+                                    onPress = { zip -> onZip(entry, zip) },
+                                    /** Measured first, so the name has the rest; several scroll within this. */
+                                    modifier = Modifier.padding(start = 8.dp).widthIn(max = ZIP_BUTTONS_MAX),
+                                )
+                            }
+                        }
                         Row(Modifier.padding(top = 2.dp)) {
                             Text(
                                 formatDate(entry.modified),
@@ -430,7 +470,7 @@ private fun ListBody(
                     onFile = { file -> onPreview(entry, file) },
                     onMore = { onOpen(entry) },
                     /** From the strip's own order: the switch flips a moment before the files do. */
-                    memoryKey = ScrollMemory.stripKey(entry.path) + if (preview.reversed) "|r" else "",
+                    memoryKey = ScrollMemory.stripKey(entry.path) + preview.tag + if (preview.reversed) "|r" else "",
                     memory = memory,
                     focus = state.postFocus?.takeIf { !it.fromGrid && it.folderPath == entry.path }?.file,
                     onFocusShown = onFocusShown,
@@ -524,6 +564,9 @@ private fun PreviewStrip(
 
 private val PREVIEW_TILE = 88.dp
 
+/** Room for the zip buttons beside a post's name: about three, the rest by scrolling. */
+private val ZIP_BUTTONS_MAX = 168.dp
+
 /** "24%", or "0.3%" below one percent, so a small folder does not read as nothing. */
 internal fun usagePercent(part: Long, whole: Long): String {
     if (whole <= 0) return "-"
@@ -593,6 +636,8 @@ private fun Grid(
     onUnpack: (File) -> Unit,
     context: android.content.Context,
     memory: ScrollMemory? = null,
+    /** A zip's button under a post's name ([ZipView.BUTTONS]): opens the post showing that zip. */
+    onZip: (post: Entry, zipPath: String) -> Unit = { _, _ -> },
 ) {
     /**
      * Cell size is worked out once for the whole grid, not with a
@@ -644,6 +689,14 @@ private fun Grid(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                        state.postZips[entry.path]?.let { zips ->
+                            ZipButtons(
+                                zips = zips,
+                                shown = state.zipShown[entry.path],
+                                onPress = { zip -> onZip(entry, zip.path) },
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                     EntryMenu(menu, entry, onDismiss = { menu = false }, onUnpack = onUnpack, context = context)
                 }
@@ -833,5 +886,136 @@ internal fun NoticeBar(notice: String, driveFolder: String?, onDismiss: () -> Un
                 }
             }
         }
+    }
+}
+
+/**
+ * How a post's zips show, right of the sort chip (投稿・ファイル階層): expanded
+ * into the post, or behind a button each beside the post's name.
+ */
+@Composable
+private fun ZipViewChip(view: ZipView, onChoose: (ZipView) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { open = true },
+            label = { Text("zip: ${view.label}") },
+            leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            modifier = Modifier.semantics { contentDescription = "zip の扱い（今は「${view.title}」）" },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text(
+                "zip の扱い（すべての投稿）",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            ZipView.entries.forEach { each ->
+                val current = each == view
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(each.title, fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(
+                                each.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingIcon = { if (current) Icon(Icons.Default.Check, contentDescription = "選択中") },
+                    onClick = {
+                        onChoose(each)
+                        open = false
+                    },
+                    modifier = Modifier.widthIn(max = 320.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One button per zip of a post, as many as it has: the one shown is filled.
+ * Several scroll sideways when they do not fit.
+ */
+@Composable
+private fun ZipButtons(zips: List<PostZip>, shown: String?, onPress: (PostZip) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        zips.forEach { zip ->
+            androidx.compose.runtime.key(zip.path) {
+                ZipPill(
+                    label = zip.label,
+                    selected = zip.path == shown,
+                    description = "${zip.label}（${zip.name}、${zip.files} ファイル）" +
+                        if (zip.path == shown) "を表示中。押すと投稿のファイルに戻ります" else "に切り替える",
+                    onClick = { onPress(zip) },
+                )
+            }
+        }
+    }
+}
+
+/** Inside a post with buttons: its own files or one zip's, for its tiles. */
+@Composable
+private fun ZipSwitch(zips: List<PostZip>, shown: String?, onShow: (String?) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ZipPill(
+            label = "投稿",
+            selected = shown == null,
+            icon = false,
+            description = "投稿のファイル" + if (shown == null) "を表示中" else "に切り替える",
+            onClick = { onShow(null) },
+        )
+        zips.forEach { zip ->
+            androidx.compose.runtime.key(zip.path) {
+                ZipPill(
+                    label = "${zip.label}  ${zip.files}",
+                    selected = zip.path == shown,
+                    description = "${zip.label}（${zip.name}、${zip.files} ファイル）" + if (zip.path == shown) "を表示中" else "に切り替える",
+                    onClick = { onShow(zip.path) },
+                )
+            }
+        }
+    }
+}
+
+/** A small rounded button that fits beside a name: filled while what it shows is on screen. */
+@Composable
+private fun ZipPill(label: String, selected: Boolean, description: String, onClick: () -> Unit, icon: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .heightIn(min = 30.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) colors.primary else colors.secondaryContainer)
+            .clickable(onClick = onClick, role = Role.Button)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                this.selected = selected
+            }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val content = if (selected) colors.onPrimary else colors.onSecondaryContainer
+        if (icon) Icon(Icons.Default.FolderZip, contentDescription = null, tint = content, modifier = Modifier.size(14.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium.merge(Numeric),
+            color = content,
+            maxLines = 1,
+            modifier = Modifier.padding(start = if (icon) 4.dp else 0.dp),
+        )
     }
 }

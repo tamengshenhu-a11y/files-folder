@@ -90,6 +90,7 @@ import su.afk.kemonos.vault.files.LevelSettings
 import su.afk.kemonos.vault.files.ListFilter
 import su.afk.kemonos.vault.files.Listing
 import su.afk.kemonos.vault.files.SortKey
+import su.afk.kemonos.vault.files.SortOrder
 import su.afk.kemonos.vault.layers.LayerFiles
 import su.afk.kemonos.vault.ui.AppTheme
 import su.afk.kemonos.vault.ui.FormatTile
@@ -133,14 +134,21 @@ internal object PostFiles {
      * that was tapped ([mustShow]) is left out by the name filter, that one
      * is not applied, so the tapped file can still be shown; then the format
      * filter likewise. A [mustShow] that is no longer in the folder changes nothing.
+     *
+     * @param arrange sorts and filters: a plain list, or a post with its zips ([PostZips.arrangeIn]).
      */
-    fun arrange(direct: List<Entry>, setting: LevelSetting, mustShow: String? = null): List<Entry> {
+    fun arrange(
+        direct: List<Entry>,
+        setting: LevelSetting,
+        mustShow: String? = null,
+        arrange: (List<Entry>, SortOrder, ListFilter) -> List<Entry> = Listing::arrange,
+    ): List<Entry> {
         val files = direct.filter { !it.isDirectory }
-        val full = Listing.arrange(files, setting.order, setting.filter)
+        val full = arrange(files, setting.order, setting.filter)
         if (mustShow == null || full.any { it.path == mustShow } || files.none { it.path == mustShow }) return full
-        val formats = Listing.arrange(files, setting.order, ListFilter(extensions = setting.extensions))
+        val formats = arrange(files, setting.order, ListFilter(extensions = setting.extensions))
         if (formats.any { it.path == mustShow }) return formats
-        return Listing.arrange(files, setting.order, ListFilter())
+        return arrange(files, setting.order, ListFilter())
     }
 
     /**

@@ -3,13 +3,13 @@ package su.afk.kemonos.vault.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.key
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -70,6 +70,9 @@ fun LevelSetting.summary(): String = buildString {
  * @param extensions formats found at this level, with counts; none hides the format chips.
  * @param onSelectLevel for lists that show several levels at once (Unpack):
  *        which level the chips change.
+ * @param trailing a menu's own setting, right of the sort chip (Browse: how a post's zips show).
+ *
+ * The bar scrolls sideways as a whole when its chips do not fit.
  */
 @Composable
 fun LevelBar(
@@ -85,13 +88,17 @@ fun LevelBar(
     modifier: Modifier = Modifier,
     sortKeys: List<SortKey> = SortKey.entries,
     onSelectLevel: ((Level) -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val setting = all[level]
     var levelMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     val below = levels.filter { it.ordinal > level.ordinal }
     Row(
-        modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
+        modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -183,24 +190,26 @@ fun LevelBar(
                 }
             }
         }
+        trailing?.let { slot -> Box(Modifier.padding(start = 6.dp)) { slot() } }
         if (setting.isFiltered) {
             IconButton(onClick = onClearFilter) {
                 Icon(Icons.Default.FilterAltOff, contentDescription = "「${level.label}」の絞り込みを外す", tint = MaterialTheme.colorScheme.primary)
             }
         }
-        LazyRow(
-            Modifier.padding(start = if (setting.isFiltered) 0.dp else 8.dp),
+        Row(
+            Modifier.padding(start = if (setting.isFiltered) 0.dp else 8.dp, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(end = 8.dp),
         ) {
             /** Formats chosen before that are not here now stay visible, so they can be taken off. */
             val shown = extensions + setting.extensions.filter { ext -> extensions.none { it.first == ext } }.map { it to 0 }
-            items(shown, key = { it.first }) { (ext, count) ->
-                FilterChip(
-                    selected = ext in setting.extensions,
-                    onClick = { onToggleExtension(ext) },
-                    label = { Text("${ext.ifEmpty { "拡張子なし" }}  $count", style = MaterialTheme.typography.labelMedium.merge(Numeric)) },
-                )
+            shown.forEach { (ext, count) ->
+                key(ext) {
+                    FilterChip(
+                        selected = ext in setting.extensions,
+                        onClick = { onToggleExtension(ext) },
+                        label = { Text("${ext.ifEmpty { "拡張子なし" }}  $count", style = MaterialTheme.typography.labelMedium.merge(Numeric)) },
+                    )
+                }
             }
         }
     }

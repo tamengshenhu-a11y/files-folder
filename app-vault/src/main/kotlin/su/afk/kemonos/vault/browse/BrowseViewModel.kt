@@ -63,6 +63,8 @@ data class PostViewerState(
     val extensions: List<Pair<String, Int>>,
     val total: Int,
     val fromGrid: Boolean,
+    /** Which files of the folder: its own, a post with its zips expanded, or one zip of a post. */
+    val scope: PostScope = PostScope.Own,
 ) {
     val index: Int get() = files.indexOfFirst { it.path == current }.coerceAtLeast(0)
 }
@@ -74,8 +76,9 @@ data class PostFocus(val folderPath: String, val file: String, val fromGrid: Boo
  * Files lying directly in a folder, shown as a strip under its row.
  * @param more how many of its files did not fit in the strip.
  * @param reversed [files] are the folder's last ones, last first.
+ * @param tag what the strip shows ([PostZips.memoryTag]): its scroll position is kept apart.
  */
-data class FolderPreview(val files: List<Entry>, val more: Int, val reversed: Boolean = false)
+data class FolderPreview(val files: List<Entry>, val more: Int, val reversed: Boolean = false, val tag: String = "")
 
 data class BrowseState(
     /** The vault is open on this phone and its index is read. */
@@ -117,7 +120,19 @@ data class BrowseState(
     /** Tiles to a row inside a post (2–4), set by pinching; one choice for every post. */
     val postColumns: Int = PostColumns.DEFAULT,
     val postFocus: PostFocus? = null,
+    /** How the zips of a post show: expanded into it, or behind a button each ([ZipView]). */
+    val zipView: ZipView = ZipView.DEFAULT,
+    /** Post path -> its zips, for the buttons beside its name (投稿階層, [ZipView.BUTTONS]). */
+    val postZips: Map<String, List<PostZip>> = emptyMap(),
+    /** Post path -> the zip shown for it instead of its own files ([ZipView.BUTTONS]). */
+    val zipShown: Map<String, String> = emptyMap(),
+    /** Inside a post (ファイル階層): its zips, for the switch above its tiles ([ZipView.BUTTONS]). */
+    val hereZips: List<PostZip> = emptyList(),
+    /** What the folder on screen lists: its own items, or (inside a post) its files with the zips' ones. */
+    val hereScope: PostScope = PostScope.Own,
 ) {
+    /** The zip setting matters where posts are listed and inside a post. */
+    val zipViewApplies: Boolean get() = level == Level.POST || level == Level.FILES
     val order: SortOrder get() = levels[level].order
     val filter: ListFilter get() = levels[level].filter
 }
@@ -145,21 +160,27 @@ class BrowseViewModel @Inject constructor(
     /** Scroll positions of every folder's list and strip, kept across launches. */
     val scrollMemory = su.afk.kemonos.ui.scroll.AppScrollMemory.get(context)
 
+    private val json = Json { ignoreUnknownKeys = true }
+
     private val _state = MutableStateFlow(
         BrowseState(
             previewReversed = prefs.getBoolean(KEY_PREVIEW_REVERSED, false),
             levels = levelStore.value,
             postColumns = PostColumns.clamp(prefs.getInt(KEY_POST_COLUMNS, PostColumns.DEFAULT)),
+            zipView = ZipView.of(prefs.getString(KEY_ZIP_VIEW, null)),
+            zipShown = loadZipShown(),
         )
     )
     val state: StateFlow<BrowseState> = _state.asStateFlow()
 
-    private val json = Json { ignoreUnknownKeys = true }
     private var viewModes: ViewModes = loadViewModes()
 
     private var layout: RootLayout? = null
     private var tree: VaultTree? = null
     @Volatile private var raw: List<Entry> = emptyList()
+    /** What [raw] is: the folder it was listed from, and which of its files. */
+    @Volatile private var rawPath: String = VaultPaths.ROOT.path
+    @Volatile private var rawScope: PostScope = PostScope.Own
     private var loadJob: Job? = null
     private var previewJob: Job? = null
     private var badgeJob: Job? = null
@@ -219,14 +240,26 @@ class BrowseViewModel @Inject constructor(
         }
         loadJob = viewModelScope.launch {
             val wanted = _state.value.path
-            val (path, listed) = withContext(Dispatchers.Default) {
+            val here = withContext(Dispatchers.Default) {
                 val path = t.existingPrefix(wanted)
-                path to list(t, path)
+                val scope = scopeAt(t, path)
+                val zips = if (isPost(path) && _state.value.zipView == ZipView.BUTTONS) zipsIn(t, path) else emptyList()
+                Here(path, scope, filesFor(t, path, scope), zips)
             }
+            val path = here.path
+            val listed = here.listed
             raw = listed
+            rawPath = VaultPaths.pathOf(path)
+            rawScope = here.scope
             val totals = withContext(Dispatchers.Default) { t.statsOf(t.rootId) }
             _state.update {
-                it.withPath(path, current).copy(loading = false, vaultBytes = totals.bytes, vaultFiles = totals.files)
+                it.withPath(path, current).copy(
+                    loading = false,
+                    vaultBytes = totals.bytes,
+                    vaultFiles = totals.files,
+                    hereScope = here.scope,
+                    hereZips = here.zips,
+                )
             }
             publish()
             refreshPostViewer(relist = true)
@@ -314,9 +347,11 @@ class BrowseViewModel @Inject constructor(
         val t = tree ?: return
         val segments = VaultPaths.segments(folderPath) ?: return
         val level = levelAt(segments.size)
-        val direct = list(t, segments).filter { !it.isDirectory }
+        /** A post: what its tiles and strip show, with its zips expanded or the zip chosen for it. */
+        val scope = scopeAt(t, segments)
+        val direct = filesFor(t, segments, scope).filter { !it.isDirectory }
         postDirect = direct
-        val files = PostFiles.arrange(direct, _state.value.levels[level], mustShow = file.path)
+        val files = PostFiles.arrange(direct, _state.value.levels[level], mustShow = file.path, arrange = arrangerFor(scope, folderPath))
         _state.update {
             it.copy(
                 postViewer = PostViewerState(
@@ -328,6 +363,7 @@ class BrowseViewModel @Inject constructor(
                     extensions = Listing.extensionsIn(direct),
                     total = direct.size,
                     fromGrid = fromGrid,
+                    scope = scope,
                 ),
                 postFocus = null,
             )
@@ -382,15 +418,21 @@ class BrowseViewModel @Inject constructor(
         if (relist) {
             val t = tree ?: return
             val segments = VaultPaths.segments(v.folderPath) ?: return
-            if (t.folderAt(segments) == null) {
+            val zipGone = (v.scope as? PostScope.Zip)?.let { zip -> VaultPaths.segments(zip.path)?.let(t::folderAt) == null } == true
+            if (t.folderAt(segments) == null || zipGone) {
                 _state.update { if (it.postViewer?.folderPath == v.folderPath) it.copy(postViewer = null) else it }
                 return
             }
-            postDirect = list(t, segments).filter { !it.isDirectory }
+            postDirect = filesFor(t, segments, v.scope).filter { !it.isDirectory }
         }
         val direct = postDirect
         /** A change in the vault keeps the file on screen there; a new filter of the person's own may take it away. */
-        val files = PostFiles.arrange(direct, _state.value.levels[v.level], mustShow = if (relist) v.current else null)
+        val files = PostFiles.arrange(
+            direct,
+            _state.value.levels[v.level],
+            mustShow = if (relist) v.current else null,
+            arrange = arrangerFor(v.scope, v.folderPath),
+        )
         val next = v.copy(
             files = files,
             current = PostFiles.keep(v.files, v.current, files),
@@ -406,6 +448,89 @@ class BrowseViewModel @Inject constructor(
         _state.update { it.copy(previewReversed = reversed) }
         loadPreviews(raw)
     }
+
+    // ---- zips of a post ([ZipView]) --------------------------------------------------------
+
+    /** Expanded into the post, or a button each: for every post, kept until changed. */
+    fun setZipView(view: ZipView) {
+        if (_state.value.zipView == view) return
+        prefs.edit().putString(KEY_ZIP_VIEW, view.name).apply()
+        _state.update { it.copy(zipView = view) }
+        reload()
+    }
+
+    /**
+     * A zip's button beside a post's name: the strip under the post shows that
+     * zip; pressed again, the post's own files.
+     */
+    fun toggleZip(postPath: String, zipPath: String) =
+        showZip(postPath, PostZips.toggle(_state.value.zipShown[postPath], zipPath))
+
+    /**
+     * Shows [zipPath] for the post (null: the post's own files) wherever the
+     * post is shown: the strip under its row, its tiles and the viewer.
+     */
+    fun showZip(postPath: String, zipPath: String?) {
+        if (!chooseZip(postPath, zipPath)) return
+        if (VaultPaths.pathOf(_state.value.path) == postPath) reload() else loadPreviews(raw)
+    }
+
+    /** A zip's button on a post's tile: straight into the post, showing that zip. */
+    fun openZip(post: Entry, zipPath: String) {
+        chooseZip(post.path, zipPath)
+        open(post)
+    }
+
+    /** Keeps the choice; false when it is the one already made. */
+    private fun chooseZip(postPath: String, zipPath: String?): Boolean {
+        val now = _state.value.zipShown
+        val next = if (zipPath == null) now - postPath else now + (postPath to zipPath)
+        if (next == now) return false
+        prefs.edit().putString(KEY_ZIP_SHOWN, json.encodeToString(next)).apply()
+        _state.update { it.copy(zipShown = next) }
+        return true
+    }
+
+    private fun loadZipShown(): Map<String, String> {
+        val stored = prefs.getString(KEY_ZIP_SHOWN, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, String>>(stored) }.getOrDefault(emptyMap())
+    }
+
+    /** The folder at [path] is a post: what is in it is on the ファイル level. */
+    private fun isPost(path: List<String>): Boolean = levelAt(path.size) == Level.FILES
+
+    /** What the folder at [path] shows, by the zip setting; a chosen zip that is gone counts as none. */
+    private fun scopeAt(t: VaultTree, path: List<String>): PostScope {
+        val s = _state.value
+        val post = isPost(path)
+        val chosen = if (post && s.zipView == ZipView.BUTTONS) {
+            s.zipShown[VaultPaths.pathOf(path)]?.takeIf { zip ->
+                val zipSegments = VaultPaths.segments(zip)
+                zipSegments != null && zipSegments.dropLast(1) == path && t.folderAt(zipSegments) != null
+            }
+        } else null
+        return PostZips.scopeOf(s.zipView, post, chosen)
+    }
+
+    /** The items of [scope] at [path]: the folder's own (folders too), or files at any depth. */
+    private fun filesFor(t: VaultTree, path: List<String>, scope: PostScope): List<Entry> = when (scope) {
+        PostScope.Own -> list(t, path)
+        PostScope.Expanded -> filesUnder(t, path)
+        is PostScope.Zip -> VaultPaths.segments(scope.path)?.let { filesUnder(t, it) }.orEmpty()
+    }
+
+    private fun arrangerFor(scope: PostScope, folderPath: String): (List<Entry>, SortOrder, ListFilter) -> List<Entry> =
+        { files, order, filter -> PostZips.arrangeIn(scope, folderPath, files, order, filter) }
+
+    /** The zips of the post at [path], for its buttons. */
+    private fun zipsIn(t: VaultTree, path: List<String>): List<PostZip> = zipsOf(t, list(t, path))
+
+    private fun zipsOf(t: VaultTree, children: List<Entry>): List<PostZip> =
+        PostZips.zipsOf(children) { folder ->
+            VaultPaths.segments(folder.path)?.let(t::folderAt)?.let { t.statsOf(it).files } ?: 0
+        }
+
+    private class Here(val path: List<String>, val scope: PostScope, val listed: List<Entry>, val zips: List<PostZip>)
 
     /**
      * Moves a file or folder to the Drive trash (a file of a pack: deleted
@@ -461,18 +586,21 @@ class BrowseViewModel @Inject constructor(
 
     private fun publish() {
         val s = _state.value
+        val listed = raw
         _state.update {
             it.copy(
-                entries = Listing.arrange(raw, s.order, s.filter),
-                totalInFolder = raw.size,
-                extensions = Listing.extensionsIn(raw),
+                entries = PostZips.arrangeIn(rawScope, rawPath, listed, s.order, s.filter),
+                totalInFolder = listed.size,
+                extensions = Listing.extensionsIn(listed),
             )
         }
     }
 
     /**
      * Up to [PREVIEW_LIMIT] files lying directly in each folder, in the order
-     * and format filter of the level they are on.
+     * and format filter of the level they are on. Where the folders are posts,
+     * the zip setting decides: the post with its zips expanded, or the zip
+     * chosen with its button (and the buttons themselves).
      */
     private fun loadPreviews(listed: List<Entry>) {
         previewJob?.cancel()
@@ -480,15 +608,28 @@ class BrowseViewModel @Inject constructor(
         val s = _state.value
         val inner = s.levels[levelAt(s.path.size + 1)]
         val formats = ListFilter(extensions = inner.extensions)
+        /** The folders listed here are posts. */
+        val posts = levelAt(s.path.size + 1) == Level.FILES
         previewJob = viewModelScope.launch(Dispatchers.Default) {
             val previews = HashMap<String, FolderPreview>()
+            val zips = HashMap<String, List<PostZip>>()
             listed.filter { it.isDirectory }.forEach { folder ->
                 if (!isActive) return@launch
                 val segments = VaultPaths.segments(folder.path) ?: return@forEach
-                val files = Listing.arrange(list(t, segments).filter { !it.isDirectory }, inner.order, formats)
-                if (files.isNotEmpty()) previews[folder.path] = previewOf(files)
+                val children = list(t, segments)
+                val scope = if (!posts) PostScope.Own else when (s.zipView) {
+                    ZipView.EXPAND -> PostScope.Expanded
+                    ZipView.BUTTONS -> {
+                        val buttons = zipsOf(t, children)
+                        if (buttons.isNotEmpty()) zips[folder.path] = buttons
+                        PostZips.shown(s.zipShown[folder.path], buttons)?.let { PostScope.Zip(it.path) } ?: PostScope.Own
+                    }
+                }
+                val inScope = if (scope == PostScope.Own) children.filter { !it.isDirectory } else filesFor(t, segments, scope)
+                val files = PostZips.arrangeIn(scope, folder.path, inScope, inner.order, formats)
+                if (files.isNotEmpty()) previews[folder.path] = previewOf(files, PostZips.memoryTag(scope))
             }
-            _state.update { it.copy(previews = previews, previewsReady = true) }
+            _state.update { it.copy(previews = previews, postZips = zips, previewsReady = true) }
             val shown = _state.value.entries
             prefetch(shown + shown.filter { it.isDirectory }.mapNotNull { previews[it.path] }.flatMap { it.files })
             loadBadges(previews.values.flatMap { it.files })
@@ -511,10 +652,10 @@ class BrowseViewModel @Inject constructor(
         family == FormatFamily.IMAGE || family == FormatFamily.GIF || family == FormatFamily.VIDEO ||
             family == FormatFamily.ARCHIVE || su.afk.kemonos.vault.layers.LayerFiles.isLayeredName(name)
 
-    private fun previewOf(files: List<Entry>): FolderPreview {
+    private fun previewOf(files: List<Entry>, tag: String = ""): FolderPreview {
         val reversed = _state.value.previewReversed
         val shown = if (reversed) files.asReversed() else files
-        return FolderPreview(shown.take(PREVIEW_LIMIT), (files.size - PREVIEW_LIMIT).coerceAtLeast(0), reversed)
+        return FolderPreview(shown.take(PREVIEW_LIMIT), (files.size - PREVIEW_LIMIT).coerceAtLeast(0), reversed, tag)
     }
 
     /**
@@ -553,6 +694,29 @@ class BrowseViewModel @Inject constructor(
         }
     }
 
+    /** Every file below the folder at [path], at any depth, with its vault path. */
+    private fun filesUnder(t: VaultTree, path: List<String>): List<Entry> {
+        val folder = t.folderAt(path) ?: return emptyList()
+        val out = ArrayList<Entry>()
+        fun walk(id: String, at: List<String>, depth: Int) {
+            t.childrenOf(id).forEach { node ->
+                if (node.folder) {
+                    if (depth < MAX_DEPTH) walk(node.id, at + node.name, depth + 1)
+                } else {
+                    out += Entry(
+                        path = VaultPaths.pathOf(at + node.name),
+                        name = node.name,
+                        isDirectory = false,
+                        size = node.size,
+                        modified = node.modified,
+                    )
+                }
+            }
+        }
+        walk(folder, path, 0)
+        return out
+    }
+
     private fun loadViewModes(): ViewModes {
         val stored = prefs.getString(KEY_VIEW_MODES, null) ?: return ViewModes()
         val rules = runCatching { json.decodeFromString<List<ViewRule>>(stored) }.getOrDefault(emptyList())
@@ -563,6 +727,10 @@ class BrowseViewModel @Inject constructor(
         const val KEY_PREVIEW_REVERSED = "preview_reversed"
         const val KEY_VIEW_MODES = "view_modes"
         const val KEY_POST_COLUMNS = "post_columns"
+        const val KEY_ZIP_VIEW = "zip_view"
+        const val KEY_ZIP_SHOWN = "zip_shown"
+        /** Folders inside a zip, deep enough for any real archive. */
+        const val MAX_DEPTH = 32
         const val PREVIEW_LIMIT = 20
         const val TREE_GAP_MS = 800L
         const val TRASH_UNDER_WAY_MS = 1_500L
