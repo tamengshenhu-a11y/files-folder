@@ -320,10 +320,8 @@ class VaultDriveApi(
      */
     suspend fun download(id: String, out: OutputStream, from: Long = 0, until: Long? = null, progress: (Long) -> Unit = {}) {
         var done = from
-        var mark = from
         /** A cut after real progress starts the count of tries again: a long download may be cut many times. */
-        val progressed = { (done > mark).also { mark = done } }
-        retrying(DriveCall.DOWNLOAD, progressed) {
+        retrying(DriveCall.DOWNLOAD, position = { done }) {
             if (until != null && done >= until) return@retrying
             limits.checkDownload()
             withContext(Dispatchers.IO) {
@@ -651,18 +649,23 @@ class VaultDriveApi(
      * (up to [RATE_RETRIES] times, a minute or two in all) and after a busy
      * answer or a lost connection (up to [MAX_RETRIES] times).
      */
-    private suspend fun <T> retrying(kind: DriveCall, progressed: () -> Boolean = { false }, block: suspend () -> T): T {
+    private suspend fun <T> retrying(kind: DriveCall, position: () -> Long = { 0L }, block: suspend () -> T): T {
         var attempt = 0
         var limited = 0
         var renewed = false
+        /** How far the work had got at the last reset of [attempt], and at the last token renewal. */
+        var mark = position()
+        var renewedAt = 0L
+        val progressed = { position().let { now -> (now > mark).also { mark = now } } }
         while (true) {
             limits.acquire(kind)
             try {
                 return block()
             } catch (_: TokenRenewed) {
                 /** A long download that got bytes since the last renewal may meet a second expiry. */
-                if (renewed && !progressed()) throw DriveAuthException("Drive refused the renewed token")
+                if (renewed && position() <= renewedAt) throw DriveAuthException("Drive refused the renewed token")
                 renewed = true
+                renewedAt = position()
             } catch (error: DriveHttpException) {
                 if (error.rateLimited) {
                     if (limited >= RATE_RETRIES) throw error

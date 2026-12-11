@@ -331,14 +331,21 @@ class VaultCache @Inject constructor(
     suspend fun reader(id: String, progress: (Long, Long) -> Unit = { _, _ -> }): VaultReader {
         val key = session.key() ?: throw IOException("vault locked")
         val file = local(id, progress)
-        return withContext(Dispatchers.IO) {
-            try {
-                VaultReader(FileByteSource(file), key)
-            } catch (damaged: Exception) {
-                /** A damaged copy would fail every time: the next open fetches it from Drive again. */
-                if (damaged is VaultFormatException || damaged is javax.crypto.AEADBadTagException) forget(id)
-                throw damaged
+        var made: VaultReader? = null
+        return try {
+            withContext(Dispatchers.IO) {
+                try {
+                    VaultReader(FileByteSource(file), key).also { made = it }
+                } catch (damaged: Exception) {
+                    /** A damaged copy would fail every time: the next open fetches it from Drive again. */
+                    if (damaged is VaultFormatException || damaged is javax.crypto.AEADBadTagException) forget(id)
+                    throw damaged
+                }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            /** The caller left (a fast scroll): withContext drops the reader on the way back, so it is closed here. */
+            made?.let { runCatching { it.close() } }
+            throw cancelled
         }
     }
 

@@ -351,11 +351,19 @@ class EditViewModel @Inject constructor(
              * file nobody holds would never close, nor its plain CLIP copy go.
              * The copy goes in the work folder (deleted with it) when there is one.
              */
-            val opened = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { LayerFiles.open(file, workDir ?: context.cacheDir) }
+            val dir = workDir ?: context.cacheDir
+            var made: LayerDoc? = null
+            val opened = try {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { LayerFiles.open(file, dir) }.also { made = it.getOrNull() }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                /** Left while opening: withContext drops its result on the way back, so it is closed here. */
+                made?.let { left -> closer.launch { left.close() } }
+                throw cancelled
             }
             if (!isActive) {
-                opened.getOrNull()?.let { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { it.close() } }
+                opened.getOrNull()?.let { left -> closer.launch { left.close() } }
                 return@launch
             }
             val loaded = opened.getOrElse { error ->
