@@ -1,5 +1,6 @@
 package su.afk.kemonos.vault.drive
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.TreeMap
@@ -123,9 +124,40 @@ class StorageRoom(
      * Holds room for [bytes], or throws: [DriveLimitReached] when the account
      * is (nearly) full, [DriveRefusal] when Drive takes no file this large.
      */
-    suspend fun reserve(bytes: Long) = lock.withLock {
+    suspend fun reserve(bytes: Long) {
         if (bytes > MAX_FILE) throw DriveRefusal("larger than Drive's largest file")
-        val room = current()
+        /**
+         * Drive is asked outside the lock: its answer (with retries) can take
+         * minutes, and every [done] and [release] (also those of a stopped
+         * pass) would wait behind it.
+         */
+        val asked = lock.withLock {
+            if (now() - readAt > refreshMs || doneSince > refreshBytes) {
+                readAt = now()
+                doneSince
+            } else {
+                null
+            }
+        }
+        val fresh = if (asked == null) null else try {
+            read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        lock.withLock {
+            if (fresh != null && asked != null) {
+                known = fresh
+                /** What went up while Drive was asked is not in its answer yet. */
+                doneSince = (doneSince - asked).coerceAtLeast(0)
+            }
+            fits(bytes)
+        }
+    }
+
+    private fun fits(bytes: Long) {
+        val room = known
         room?.maxUploadSize?.let { if (it in 1 until bytes) throw DriveRefusal("larger than Drive takes in one file") }
         val limit = room?.limit
         if (room != null && limit != null && room.usage + doneSince + going + bytes + margin(limit) > limit) {
@@ -145,18 +177,6 @@ class StorageRoom(
 
     /** Ask Drive again next time (it said the account is full). */
     suspend fun forget() = lock.withLock { readAt = Long.MIN_VALUE / 2 }
-
-    /** Drive's figures, read again when old; the last ones (or none: no guard) when Drive does not answer. */
-    private suspend fun current(): DriveRoom? {
-        if (now() - readAt > refreshMs || doneSince > refreshBytes) {
-            readAt = now()
-            runCatching { read() }.onSuccess {
-                known = it
-                doneSince = 0
-            }
-        }
-        return known
-    }
 
     companion object {
         const val MIN_MARGIN = 512L * 1024 * 1024

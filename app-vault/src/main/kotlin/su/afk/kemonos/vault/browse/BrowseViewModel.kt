@@ -183,7 +183,9 @@ class BrowseViewModel @Inject constructor(
     @Volatile private var rawScope: PostScope = PostScope.Own
     private var loadJob: Job? = null
     private var previewJob: Job? = null
+    /** Marks for the files listed here, and for the files in the folder previews: two jobs, each replaced by its own next run. */
     private var badgeJob: Job? = null
+    private var previewBadgeJob: Job? = null
     /** The post viewer's folder, all of its own files: a new sort or filter needs no new listing. */
     private var postDirect: List<Entry> = emptyList()
 
@@ -217,7 +219,8 @@ class BrowseViewModel @Inject constructor(
     }
 
     fun onResume() {
-        uploader.refreshCounts()
+        /** Walks the whole outbox: off the main thread. */
+        viewModelScope.launch(Dispatchers.IO) { uploader.refreshCounts() }
         reload()
     }
 
@@ -264,7 +267,7 @@ class BrowseViewModel @Inject constructor(
             publish()
             refreshPostViewer(relist = true)
             loadPreviews(listed)
-            loadBadges(listed)
+            loadBadges(listed, forPreviews = false)
         }
     }
 
@@ -580,6 +583,10 @@ class BrowseViewModel @Inject constructor(
 
     /** Leaving for another folder: clear what belonged to this one right away. */
     private fun BrowseState.moveTo(path: List<String>): BrowseState {
+        /** The old folder's previews and marks must not land in the new one (they would also spoil its scroll position). */
+        previewJob?.cancel()
+        badgeJob?.cancel()
+        previewBadgeJob?.cancel()
         val current = layout ?: return copy(path = path)
         return withPath(path, current).copy(entries = emptyList(), previews = emptyMap(), badges = emptyMap(), loading = true, previewsReady = false)
     }
@@ -629,10 +636,21 @@ class BrowseViewModel @Inject constructor(
                 val files = PostZips.arrangeIn(scope, folder.path, inScope, inner.order, formats)
                 if (files.isNotEmpty()) previews[folder.path] = previewOf(files, PostZips.memoryTag(scope))
             }
-            _state.update { it.copy(previews = previews, postZips = zips, previewsReady = true) }
+            if (!isActive) return@launch
+            var current = true
+            _state.update {
+                if (it.path != s.path) {
+                    current = false
+                    it
+                } else {
+                    current = true
+                    it.copy(previews = previews, postZips = zips, previewsReady = true)
+                }
+            }
+            if (!current) return@launch
             val shown = _state.value.entries
             prefetch(shown + shown.filter { it.isDirectory }.mapNotNull { previews[it.path] }.flatMap { it.files })
-            loadBadges(previews.values.flatMap { it.files })
+            loadBadges(previews.values.flatMap { it.files }, forPreviews = true)
         }
     }
 
@@ -662,10 +680,13 @@ class BrowseViewModel @Inject constructor(
      * Lock or check marks on archives: done from the unpack record, locked from
      * what the archive said when it was uploaded (kept in its encrypted head).
      */
-    private fun loadBadges(entries: List<Entry>) {
+    private fun loadBadges(entries: List<Entry>, forPreviews: Boolean) {
         val archives = entries.filter { it.family == FormatFamily.ARCHIVE }
+        /** A new run replaces the last one of its kind: they used to pile up on every tree change during uploads. */
+        if (forPreviews) previewBadgeJob?.cancel() else badgeJob?.cancel()
         if (archives.isEmpty()) return
-        badgeJob = viewModelScope.launch(Dispatchers.IO) {
+        val path = _state.value.path
+        val job = viewModelScope.launch(Dispatchers.IO) {
             archives.forEach { entry ->
                 if (!isActive) return@launch
                 val node = root.nodeOf(entry.path) ?: return@forEach
@@ -674,9 +695,10 @@ class BrowseViewModel @Inject constructor(
                     cache.head(node.id)?.meta?.locked == true -> TileBadge.LOCKED
                     else -> TileBadge.NONE
                 }
-                if (badge != TileBadge.NONE) _state.update { it.copy(badges = it.badges + (entry.path to badge)) }
+                if (badge != TileBadge.NONE) _state.update { if (it.path != path) it else it.copy(badges = it.badges + (entry.path to badge)) }
             }
         }
+        if (forPreviews) previewBadgeJob = job else badgeJob = job
     }
 
     private fun list(t: VaultTree, path: List<String>): List<Entry> {

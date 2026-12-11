@@ -3,6 +3,8 @@ package su.afk.kemonos.vault.extract
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -159,11 +161,14 @@ class ExtractService @Inject constructor(
                 if (result is UnpackResult.NeedsPassword) lockedIds += node.id
                 result
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             UnpackResult.Failed(error.message ?: error.javaClass.simpleName)
         } finally {
             _running.value = null
-            withContext(Dispatchers.IO) { work.deleteRecursively() }
+            /** Also when the screen was left half-way: decrypted files must not stay on the phone. */
+            withContext(NonCancellable + Dispatchers.IO) { work.deleteRecursively() }
         }
     }
 

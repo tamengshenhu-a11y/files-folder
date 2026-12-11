@@ -2,14 +2,12 @@ package su.afk.kemonos.vault.layers
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * Small pictures of PSD and CLIP files for the Edit list: the picture the
@@ -23,21 +21,26 @@ object LayerThumbs {
     }
     private val gate = Semaphore(2)
 
+    /**
+     * In memory only. A picture on disk would be a plain copy of a vault file's
+     * content, outside the encryption (the vault keeps its own small picture,
+     * encrypted, in each file's head). Copies an earlier version left are
+     * deleted once.
+     */
     suspend fun load(context: Context, file: File): Bitmap? {
         val key = "v2|${file.absolutePath}|${file.length()}|${file.lastModified()}"
         memory.get(key)?.let { return it }
         return gate.withPermit {
             withContext(Dispatchers.IO) {
+                if (oldCacheGone.compareAndSet(false, true)) File(context.cacheDir, "layer-thumbs").deleteRecursively()
                 memory.get(key)?.let { return@withContext it }
-                val disk = File(File(context.cacheDir, "layer-thumbs").apply { mkdirs() }, sha1(key) + ".png")
-                val cached = if (disk.isFile) BitmapFactory.decodeFile(disk.path) else null
-                val bitmap = cached ?: runCatching { make(context, file) }.getOrNull()?.also { made ->
-                    runCatching { disk.outputStream().use { made.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-                }
+                val bitmap = runCatching { make(context, file) }.getOrNull()
                 bitmap?.also { memory.put(key, it) }
             }
         }
     }
+
+    private val oldCacheGone = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun make(context: Context, file: File): Bitmap? {
         val doc = LayerFiles.open(file, context.cacheDir)
@@ -68,9 +71,6 @@ object LayerThumbs {
     }
 
     internal fun isFlat(pixels: IntArray): Boolean = pixels.isEmpty() || pixels.all { it == pixels[0] }
-
-    private fun sha1(text: String): String =
-        MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
 /** Premultiplied surfaces to Android bitmaps (which take straight colours). */

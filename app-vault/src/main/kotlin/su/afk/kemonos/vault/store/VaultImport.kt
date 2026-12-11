@@ -447,6 +447,8 @@ class VaultImporter @Inject constructor(
                 var lastChange = System.currentTimeMillis()
                 var kicked = false
                 var lastKick = 0L
+                /** Bytes going up count as progress too: a big file leaves the outbox only once all of it is up. */
+                var lastSent = uploader.sentSinceStart()
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val waiting = withContext(Dispatchers.IO) { outbox.waiting().second }
@@ -466,8 +468,10 @@ class VaultImporter @Inject constructor(
                         kicked = true
                         show(state.copy(stage = ImportStage.WAITING))
                     }
-                    if (waiting < lowest) {
-                        lowest = waiting
+                    val sentNow = uploader.sentSinceStart()
+                    if (waiting < lowest || sentNow > lastSent) {
+                        lowest = minOf(lowest, waiting)
+                        lastSent = sentNow
                         lastChange = now
                     }
                     if (now - lastChange > STALL_MS) {
@@ -544,14 +548,17 @@ class VaultImporter @Inject constructor(
                 var lowest = Long.MAX_VALUE
                 var lastChange = System.currentTimeMillis()
                 var lastKick = lastChange
+                var lastSent = uploader.sentSinceStart()
                 while (waitingDelete.isNotEmpty()) {
                     currentCoroutineContext().ensureActive()
                     confirm()
                     if (waitingDelete.isEmpty()) break
                     val waiting = withContext(Dispatchers.IO) { outbox.waiting().second }
                     val now = System.currentTimeMillis()
-                    if (waiting < lowest) {
-                        lowest = waiting
+                    val sentNow = uploader.sentSinceStart()
+                    if (waiting < lowest || sentNow > lastSent) {
+                        lowest = minOf(lowest, waiting)
+                        lastSent = sentNow
                         lastChange = now
                     }
                     if (waiting > 0 && now - lastKick > KICK_EVERY_MS) {

@@ -2,6 +2,7 @@ package su.afk.kemonos.vault.store
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.FileOutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import su.afk.kemonos.vault.crypto.LocalSeal
@@ -123,8 +125,9 @@ class VaultIndex @Inject constructor(
         val names = session.nameCipher() ?: return false
         val place = session.place ?: return false
         val key = session.key() ?: return false
-        if (_sync.value.running) return false
-        _sync.value = _sync.value.copy(running = true, read = 0, error = null)
+        /** One listing at a time: checked and marked in one step, so two can never start together. */
+        val before = _sync.value
+        if (before.running || !_sync.compareAndSet(before, before.copy(running = true, read = 0, error = null))) return false
         return try {
             val nodes = ArrayList<VNode>()
             val found = HashMap<String, PackInfo>()
@@ -143,17 +146,33 @@ class VaultIndex @Inject constructor(
                 read = nodes.size
                 _sync.value = _sync.value.copy(read = read)
             }
-            lock.withLock {
+            val current = lock.withLock {
+                /**
+                 * The vault was locked or another account opened while the
+                 * listing ran: what it read belongs to the old vault and must
+                 * not come back into memory or be sealed under the new one.
+                 */
+                if (session.key() !== key || session.place != place) return@withLock false
                 packs.keys.retainAll(found.keys + recentPacks())
                 packs.putAll(found)
                 /** Items this app put up while the listing ran may be missing from its pages. */
                 val late = synchronized(addedDuringSync) { addedDuringSync.toList().also { addedDuringSync.clear() } }
                 _tree.value = VaultTree.of(place.rootId, nodes).plusAll(late)
+                true
+            }
+            if (!current) {
+                _sync.value = _sync.value.copy(running = false)
+                /** The vault open now (if any) gets its own listing. */
+                if (session.place != null) scope.launch { refresh() }
+                return false
             }
             val now = System.currentTimeMillis()
             _sync.value = SyncState(running = false, read = read, syncedAt = now)
             persistSoon(now)
             true
+        } catch (cancelled: CancellationException) {
+            _sync.value = _sync.value.copy(running = false)
+            throw cancelled
         } catch (error: Exception) {
             _sync.value = _sync.value.copy(running = false, error = error.message ?: error.javaClass.simpleName)
             false
@@ -164,8 +183,11 @@ class VaultIndex @Inject constructor(
     suspend fun add(entry: DriveEntry) {
         val nodes = nodesOf(entry)
         if (nodes.isEmpty()) return
-        lock.withLock { _tree.value = _tree.value?.plusAll(nodes) }
-        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
+        lock.withLock {
+            _tree.value = _tree.value?.plusAll(nodes)
+            /** Under the same lock as the tree: a listing that ends now still keeps these. */
+            if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
+        }
         persistSoon()
     }
 
@@ -220,7 +242,6 @@ class VaultIndex @Inject constructor(
     fun addLater(entry: DriveEntry) {
         val nodes = nodesOf(entry)
         if (nodes.isEmpty()) return
-        if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
         synchronized(later) {
             later += nodes
             if (later.size >= LATER_MAX) {
@@ -238,7 +259,10 @@ class VaultIndex @Inject constructor(
     suspend fun flush() {
         val nodes = synchronized(later) { later.toList().also { later.clear() } }
         if (nodes.isEmpty()) return
-        lock.withLock { _tree.value = _tree.value?.plusAll(nodes) }
+        lock.withLock {
+            _tree.value = _tree.value?.plusAll(nodes)
+            if (_sync.value.running) synchronized(addedDuringSync) { addedDuringSync += nodes }
+        }
         persistSoon()
     }
 
@@ -383,7 +407,12 @@ class VaultIndex @Inject constructor(
         }
     }
 
-    private suspend fun write(syncedAt: Long) = withContext(Dispatchers.IO) {
+    /** One write at a time: a slow write of a big index must not share its temp file with the next. */
+    private val writeLock = Mutex()
+
+    private suspend fun write(syncedAt: Long) = writeLock.withLock { writeNow(syncedAt) }
+
+    private suspend fun writeNow(syncedAt: Long) = withContext(Dispatchers.IO) {
         val key = session.key() ?: return@withContext
         val place = session.place ?: return@withContext
         val tree = _tree.value ?: return@withContext
@@ -393,7 +422,11 @@ class VaultIndex @Inject constructor(
         val stored = StoredIndex(place.vaultId, place.rootId, syncedAt, nodes, kept)
         val sealed = LocalSeal.seal(key, PURPOSE, json.encodeToString(StoredIndex.serializer(), stored).toByteArray())
         val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeBytes(sealed)
+        /** On disk before the rename: a power cut leaves the old index or the new one, never half of one. */
+        FileOutputStream(temp).use { out ->
+            out.write(sealed)
+            out.fd.sync()
+        }
         if (!temp.renameTo(file)) {
             file.delete()
             temp.renameTo(file)

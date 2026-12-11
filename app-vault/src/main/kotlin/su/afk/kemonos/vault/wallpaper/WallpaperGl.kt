@@ -67,6 +67,8 @@ class WallpaperGl(private val context: Context, private val holder: SurfaceHolde
     private var gifCanvasBitmap: Bitmap? = null
 
     private var player: MediaPlayer? = null
+    /** start() or pause() on a player still preparing puts it in its error state: the video would be skipped as unreadable. */
+    private var playerPrepared = false
     private var playerTexture: SurfaceTexture? = null
     private var playerSurface: Surface? = null
     private var videoWidth = 0
@@ -79,7 +81,7 @@ class WallpaperGl(private val context: Context, private val holder: SurfaceHolde
         set(value) {
             field = value
             gl.post {
-                player?.let { p -> runCatching { if (value) p.start() else p.pause() } }
+                player?.takeIf { playerPrepared }?.let { p -> runCatching { if (value) p.start() else p.pause() } }
                 (animatedDrawable() as? Animatable)?.let { if (value) it.start() else it.stop() }
                 if (value) render()
             }
@@ -259,6 +261,7 @@ class WallpaperGl(private val context: Context, private val holder: SurfaceHolde
             }
             mp.setOnPreparedListener { prepared ->
                 if (player !== prepared) return@setOnPreparedListener
+                playerPrepared = true
                 videoWidth = prepared.videoWidth
                 videoHeight = prepared.videoHeight
                 if (visible) prepared.start()
@@ -273,6 +276,7 @@ class WallpaperGl(private val context: Context, private val holder: SurfaceHolde
                 true
             }
             player = mp
+            playerPrepared = false
             playerTexture = texture
             playerSurface = surface
             videoWidth = 0
@@ -293,6 +297,7 @@ class WallpaperGl(private val context: Context, private val holder: SurfaceHolde
             mp.release()
         }
         player = null
+        playerPrepared = false
         playerSurface?.release()
         playerSurface = null
         playerTexture?.release()

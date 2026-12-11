@@ -271,7 +271,8 @@ object Unpacker {
              * slipped past the check shows up (ZipCrypto's one-byte check lets
              * one in 256 through). Try the next candidate instead of giving up.
              */
-            if (password.isNotEmpty() || isPasswordProblem(error)) WriteOutcome.WrongPassword
+            if (isOutOfSpace(error)) WriteOutcome.Error(describe(error))
+            else if (password.isNotEmpty() || isPasswordProblem(error)) WriteOutcome.WrongPassword
             else WriteOutcome.Error(describe(error))
         }
     }
@@ -442,8 +443,14 @@ object Unpacker {
         override fun files() = headers.map { FileInfo(it.fileName, it.fullUnpackSize) }
 
         override fun verify(): Boolean {
-            val smallest = headers.minByOrNull { it.fullUnpackSize } ?: return false
-            return runCatching { rar.extractFile(smallest, Discard) }.isSuccess
+            /**
+             * A solid archive decodes as one stream: a later file cannot be read
+             * on its own (it fails its CRC, which reads as a wrong password).
+             * There the first file is the one to try.
+             */
+            val probe = if (rar.mainHeader?.isSolid == true) headers.firstOrNull() else headers.minByOrNull { it.fullUnpackSize }
+            if (probe == null) return false
+            return runCatching { rar.extractFile(probe, Discard) }.isSuccess
         }
 
         override fun extract(sink: (String, (OutputStream) -> Unit) -> Unit) {
@@ -503,6 +510,17 @@ object Unpacker {
         val builder = SevenZFile.builder().setFile(file)
         if (password.isNotEmpty()) builder.setPassword(password.toCharArray())
         return builder.get()
+    }
+
+    /** The phone is full: no password will help, so no candidate is tried (each would write everything again). */
+    fun isOutOfSpace(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            val text = current.message.orEmpty()
+            if (text.contains("ENOSPC") || text.contains("No space left", ignoreCase = true)) return true
+            current = current.cause
+        }
+        return false
     }
 
     fun isPasswordProblem(error: Throwable): Boolean {

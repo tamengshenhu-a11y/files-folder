@@ -262,16 +262,28 @@ class VaultReader(private val source: ByteSource, master: MasterKey) : AutoClose
     private val header: VaultFormat.Header
 
     init {
-        val start = ByteArray(VaultFormat.HEADER_SIZE)
-        if (source.size < VaultFormat.HEADER_SIZE) throw VaultFormatException("too short")
-        source.readFully(0, start, 0, start.size)
-        val parsed = VaultFormat.Header.parse(start)
-        if (source.size != parsed.cipherSize) throw VaultFormatException("size does not match: cut off or padded")
-        val headBytes = ByteArray(VaultFormat.HEADER_SIZE + parsed.metaLength)
-        source.readFully(0, headBytes, 0, headBytes.size)
-        head = VaultHead.parse(headBytes, master)
+        /** A file that does not open is closed here: the caller never gets a reader to close. */
+        head = try {
+            readHead(source, master)
+        } catch (error: Throwable) {
+            runCatching { source.close() }
+            throw error
+        }
         header = head.header
         keys = VaultFormat.FileKeys(master, header.salt)
+    }
+
+    private companion object {
+        fun readHead(source: ByteSource, master: MasterKey): VaultHead {
+            val start = ByteArray(VaultFormat.HEADER_SIZE)
+            if (source.size < VaultFormat.HEADER_SIZE) throw VaultFormatException("too short")
+            source.readFully(0, start, 0, start.size)
+            val parsed = VaultFormat.Header.parse(start)
+            if (source.size != parsed.cipherSize) throw VaultFormatException("size does not match: cut off or padded")
+            val headBytes = ByteArray(VaultFormat.HEADER_SIZE + parsed.metaLength)
+            source.readFully(0, headBytes, 0, headBytes.size)
+            return VaultHead.parse(headBytes, master)
+        }
     }
 
     val plainSize: Long get() = header.plainSize

@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,10 +110,17 @@ class VaultViewModel @Inject constructor(
 
     val registration get() = tokens.registration()
 
+    private val _cacheLimit = MutableStateFlow(cache.limitBytes)
+    /** A flow, so the screen shows a new limit at once (a plain getter was read only when something else changed). */
+    val cacheLimit: StateFlow<Long> = _cacheLimit.asStateFlow()
+
     init {
         if (session.account != null && !session.isReady) probe()
-        uploader.refreshCounts()
-        _cacheUsed.value = cache.usedBytes()
+        /** Both walk whole folders (the outbox, the cache): off the main thread. */
+        viewModelScope.launch(Dispatchers.IO) {
+            uploader.refreshCounts()
+            _cacheUsed.value = cache.usedBytes()
+        }
     }
 
     /** Looks for the vault; ready again (Google allowed, say), a sending stopped for the person goes on. */
@@ -206,16 +214,20 @@ class VaultViewModel @Inject constructor(
     fun uploadNow() = uploader.sendNow()
 
     fun setCacheLimit(bytes: Long) {
-        cache.limitBytes = bytes
-        _cacheUsed.value = cache.usedBytes()
+        _cacheLimit.value = bytes
+        /** A lower limit deletes files: off the main thread. */
+        viewModelScope.launch(Dispatchers.IO) {
+            cache.limitBytes = bytes
+            _cacheUsed.value = cache.usedBytes()
+        }
     }
 
     fun clearCache() {
-        cache.clear()
-        _cacheUsed.value = cache.usedBytes()
+        viewModelScope.launch(Dispatchers.IO) {
+            cache.clear()
+            _cacheUsed.value = cache.usedBytes()
+        }
     }
-
-    val cacheLimit: Long get() = cache.limitBytes
 
     /** Taking files already on the phone into the vault. */
     val importProgress: StateFlow<ImportProgress> = importer.progress
@@ -522,6 +534,7 @@ private fun ReadyVault(
     cacheUsed: Long,
     onOther: () -> Unit,
 ) {
+    val cacheLimit by vm.cacheLimit.collectAsStateWithLifecycle()
     Step("保管庫は開いています", "アカウント: ${status.account}\n送信待ち: ${upload.waitingFiles} 件（${formatSize(upload.waitingBytes)}）\nこの起動で送信: ${upload.uploaded} 件" +
         (if (upload.active > 0) "\n送信中: ${upload.active} 件を同時に・${formatSize(upload.speed)}/秒" else "") +
         (if (upload.slowed) "（Google ドライブが混み合っているためペースを落としています）" else "") +
@@ -538,7 +551,7 @@ private fun ReadyVault(
         "端末内のキャッシュ",
         "表示のために取得した暗号化ファイルを端末に残します（暗号化されたまま。表示時にメモリ上で復号）。" +
             "端末の空きが 2 GB を切らない範囲で使います。" +
-            "\n使用中: ${formatSize(cacheUsed)} / 上限 ${formatSize(vm.cacheLimit)}",
+            "\n使用中: ${formatSize(cacheUsed)} / 上限 ${formatSize(cacheLimit)}",
     ) {
         listOf(1024L, 4096L, 16384L, 32768L).forEach { mb ->
             TextButton(onClick = { vm.setCacheLimit(mb * 1024 * 1024) }) { Text(if (mb >= 1024) "${mb / 1024}GB" else "${mb}MB") }

@@ -34,6 +34,8 @@ data class WrappedKey(
 object PassphraseWrap {
     /** OWASP's figure for PBKDF2-HMAC-SHA256 (2023): about a second on a phone, once per new install. */
     const val ITERATIONS = 600_000
+    private const val MIN_ITERATIONS = 1_000
+    private const val MAX_ITERATIONS = 10_000_000
     const val MIN_LENGTH = 8
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -65,6 +67,8 @@ object PassphraseWrap {
         val salt = Primitives.fromB64(wrapped.salt) ?: return null
         val nonce = Primitives.fromB64(wrapped.nonce) ?: return null
         val sealed = Primitives.fromB64(wrapped.sealed) ?: return null
+        /** A damaged or foreign key file: no endless key derivation, and "wrong passphrase" rather than a crash. */
+        if (wrapped.iterations !in MIN_ITERATIONS..MAX_ITERATIONS || salt.isEmpty()) return null
         val kek = derive(passphrase, salt, wrapped.iterations)
         return try {
             val raw = Primitives.open(kek, nonce, sealed, aad(wrapped.vaultId))

@@ -51,6 +51,8 @@ object ClipReader {
             val type = c.ascii(4)
             val size = c.u64()
             val start = c.position
+            /** A damaged size (negative, or past the end) would send the scan backwards for ever. */
+            if (size < 0 || size > bytes.size - start) break
             when (type) {
                 "SQLi" -> sqlite = start until start + size
                 "Exta" -> {
@@ -451,6 +453,8 @@ class ClipTiles(
                 while (!inflater.finished()) {
                     val n = inflater.inflate(buffer)
                     if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break
+                    /** No real tile is bigger: a crafted one cannot fill the memory. */
+                    if (out.size() + n > MAX_TILE_BYTES) return@runCatching null
                     out.write(buffer, 0, n)
                 }
                 out.toByteArray()
@@ -460,6 +464,7 @@ class ClipTiles(
         }.getOrNull()
 
         private const val PLANE = ClipReader.TILE * ClipReader.TILE
+        private const val MAX_TILE_BYTES = PLANE * 5
 
         /**
          * A colour tile: an alpha plane, then BGRA. A grey tile: alpha, then

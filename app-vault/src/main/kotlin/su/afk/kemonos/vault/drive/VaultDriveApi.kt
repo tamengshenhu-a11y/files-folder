@@ -1,6 +1,12 @@
 package su.afk.kemonos.vault.drive
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -13,6 +19,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -313,7 +320,10 @@ class VaultDriveApi(
      */
     suspend fun download(id: String, out: OutputStream, from: Long = 0, until: Long? = null, progress: (Long) -> Unit = {}) {
         var done = from
-        retrying(DriveCall.DOWNLOAD) {
+        var mark = from
+        /** A cut after real progress starts the count of tries again: a long download may be cut many times. */
+        val progressed = { (done > mark).also { mark = done } }
+        retrying(DriveCall.DOWNLOAD, progressed) {
             if (until != null && done >= until) return@retrying
             limits.checkDownload()
             withContext(Dispatchers.IO) {
@@ -325,7 +335,7 @@ class VaultDriveApi(
                         else if (done > 0) header("Range", "bytes=$done-")
                     }
                     .build()
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).executeCancellable { response ->
                     check(response, token)
                     if ((done > 0 || until != null) && response.code != 206) throw DriveHttpException(response.code, null, "range not honoured")
                     val buffer = ByteArray(1 shl 16)
@@ -333,6 +343,7 @@ class VaultDriveApi(
                         while (true) {
                             val want = if (until == null) buffer.size else minOf(buffer.size.toLong(), until - done).toInt()
                             if (want <= 0) break
+                            coroutineContext.ensureActive()
                             val n = input.read(buffer, 0, want)
                             if (n < 0) break
                             out.write(buffer, 0, n)
@@ -404,12 +415,12 @@ class VaultDriveApi(
                     .header("Authorization", "Bearer $token")
                     .post(SealedMultipart(meta, boundary, upload, sent))
                     .build()
-                uploads.newCall(request).execute().use { response ->
+                uploads.newCall(request).executeCancellable { response ->
                     if (!response.isSuccessful) {
                         val failure = failureOf(response, token)
                         if (id != null && failure is DriveHttpException && failure.code in 400..499 && failure.mayBeTaken()) {
                             /** Most likely "this id is taken": made by an earlier try whose answer was lost. */
-                            existing(id)?.let { return@withContext it }
+                            existing(id)?.let { return@executeCancellable it }
                         }
                         throw failure
                     }
@@ -442,7 +453,7 @@ class VaultDriveApi(
                     .header("X-Upload-Content-Length", upload.length.toString())
                     .post(meta.toString().toRequestBody(JSON))
                     .build()
-                uploads.newCall(request).execute().use { response ->
+                uploads.newCall(request).executeCancellable { response ->
                     check(response, token)
                     response.header("Location") ?: throw DriveHttpException(response.code, null, "no upload session")
                 }
@@ -495,6 +506,8 @@ class VaultDriveApi(
                 val next = withContext(Dispatchers.IO) { putOnce(session, upload, at, until, position) }
                 if (next is UploadState.Partial && next.received > at) failures = 0
                 limited = 0
+                /** A token that worked: the next expiry, hours later, may be renewed again. */
+                renewed = false
                 next
             } catch (_: TokenRenewed) {
                 if (renewed) throw DriveAuthException("Drive refused the renewed token")
@@ -538,7 +551,7 @@ class VaultDriveApi(
             builder.header("Content-Range", "bytes $from-${until - 1}/$total").put(body)
         }
         return withContext(Dispatchers.IO) {
-            uploads.newCall(builder.build()).execute().use { response ->
+            uploads.newCall(builder.build()).executeCancellable { response ->
                 when (response.code) {
                     200, 201 -> UploadState.Done(json.decodeFromString(DriveEntry.serializer(), response.body.string()))
                     308 -> {
@@ -572,7 +585,7 @@ class VaultDriveApi(
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
                 .method(method, body ?: if (method == "GET") null else ByteArray(0).toRequestBody(null))
                 .build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).executeCancellable { response ->
                 check(response, token)
                 parse(response.body.string())
             }
@@ -586,8 +599,10 @@ class VaultDriveApi(
             val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
                 .apply { if (range != null) header("Range", "bytes=${range.first}-${range.last}") }
                 .build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).executeCancellable { response ->
                 check(response, token)
+                /** A range Drive ignored would read the whole file into memory. */
+                if (range != null && response.code != 206) throw DriveHttpException(response.code, null, "range not honoured")
                 response.body.bytes().also { limits.downloaded(it.size.toLong()) }
             }
         }
@@ -626,7 +641,7 @@ class VaultDriveApi(
      * (up to [RATE_RETRIES] times, a minute or two in all) and after a busy
      * answer or a lost connection (up to [MAX_RETRIES] times).
      */
-    private suspend fun <T> retrying(kind: DriveCall, block: suspend () -> T): T {
+    private suspend fun <T> retrying(kind: DriveCall, progressed: () -> Boolean = { false }, block: suspend () -> T): T {
         var attempt = 0
         var limited = 0
         var renewed = false
@@ -644,6 +659,7 @@ class VaultDriveApi(
                     limited++
                     continue
                 }
+                if (progressed()) attempt = 0
                 if (!error.retryable || attempt >= MAX_RETRIES) throw error
                 pause(backoff(attempt))
                 attempt++
@@ -652,10 +668,33 @@ class VaultDriveApi(
             } catch (error: DriveLimitReached) {
                 throw error
             } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (progressed()) attempt = 0
                 if (attempt >= MAX_RETRIES) throw DriveHttpException(0, null, error.javaClass.simpleName + ": " + error.message)
                 pause(backoff(attempt))
                 attempt++
             }
+        }
+    }
+
+    /**
+     * [Call.execute], cancelled together with the coroutine: a stopped upload
+     * or download ends at once instead of streaming to its end, so a stopped
+     * pass, the stall watch and a cancelled prefetch really stop.
+     */
+    private suspend fun <T> Call.executeCancellable(block: suspend (Response) -> T): T = coroutineScope {
+        val call = this@executeCancellable
+        val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        try {
+            call.execute().use { block(it) }
+        } finally {
+            watcher.cancel()
         }
     }
 

@@ -32,6 +32,7 @@
     <application
         android:name="su.afk.kemonos.vault.VaultApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

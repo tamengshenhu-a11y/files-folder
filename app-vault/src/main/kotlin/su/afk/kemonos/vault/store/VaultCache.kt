@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import su.afk.kemonos.vault.crypto.FileByteSource
 import su.afk.kemonos.vault.crypto.VaultFormat
+import su.afk.kemonos.vault.crypto.VaultFormatException
 import su.afk.kemonos.vault.crypto.VaultHead
 import su.afk.kemonos.vault.crypto.VaultPack
 import su.afk.kemonos.vault.crypto.VaultReader
@@ -86,7 +87,14 @@ class VaultCache @Inject constructor(
         }
 
     init {
-        session.onKeyChanged { if (session.key() == null) clear() }
+        session.onKeyChanged {
+            if (session.key() == null) {
+                /** Decrypted heads leave memory at once; deleting the files (up to the cache limit) runs off the main thread. */
+                prefetchJob?.cancel()
+                heads.evictAll()
+                prefetchScope.launch { clear() }
+            }
+        }
     }
 
     /** Meta and small picture of a file: from memory, from disk, or the first bytes from Drive. */
@@ -320,14 +328,27 @@ class VaultCache @Inject constructor(
     suspend fun reader(id: String, progress: (Long, Long) -> Unit = { _, _ -> }): VaultReader {
         val key = session.key() ?: throw IOException("vault locked")
         val file = local(id, progress)
-        return withContext(Dispatchers.IO) { VaultReader(FileByteSource(file), key) }
+        return withContext(Dispatchers.IO) {
+            try {
+                VaultReader(FileByteSource(file), key)
+            } catch (damaged: Exception) {
+                /** A damaged copy would fail every time: the next open fetches it from Drive again. */
+                if (damaged is VaultFormatException || damaged is javax.crypto.AEADBadTagException) forget(id)
+                throw damaged
+            }
+        }
     }
 
     /** A reader only if the encrypted copy is here already (no network). */
     fun readerIfLocal(id: String): VaultReader? {
         val key = session.key() ?: return null
         val file = File(filesDir, id).takeIf { it.isFile } ?: return null
-        return runCatching { VaultReader(FileByteSource(file), key) }.getOrNull()
+        return try {
+            VaultReader(FileByteSource(file), key)
+        } catch (damaged: Exception) {
+            if (damaged is VaultFormatException || damaged is javax.crypto.AEADBadTagException) forget(id)
+            null
+        }
     }
 
     /** A plain copy in [into], for work that needs a real file. The caller deletes it. */

@@ -453,6 +453,12 @@ private fun PostViewerBody(
     val scope = rememberCoroutineScope()
     var chrome by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
+    /**
+     * A page that leaves the screen goes back to its normal size without
+     * saying so: a new page starts unzoomed, or swiping would stay off
+     * (after a tap in the strip, or a new sort, while zoomed in).
+     */
+    LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { zoomed = false } }
     val latestCurrent by rememberUpdatedState(viewer.current)
     val latestOnCurrent by rememberUpdatedState(onCurrent)
 

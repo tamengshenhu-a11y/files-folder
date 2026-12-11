@@ -41,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -357,7 +358,7 @@ class VaultUploader @Inject constructor(
         release()
         if (notice != null) {
             notice = null
-            _progress.value = _progress.value.copy(notice = null)
+            _progress.update { it.copy(notice = null) }
         }
         context.getSystemService<NotificationManager>()?.cancel(NOTIFICATION_PAUSED)
         scope.launch {
@@ -387,7 +388,7 @@ class VaultUploader @Inject constructor(
         val (files, bytes) = outbox.waiting()
         waitingFiles.set(files)
         waitingBytes.set(bytes)
-        _progress.value = _progress.value.copy(waitingFiles = files, waitingBytes = bytes)
+        _progress.update { it.copy(waitingFiles = files, waitingBytes = bytes) }
     }
 
     /** How a pass ended. */
@@ -430,7 +431,7 @@ class VaultUploader @Inject constructor(
                 } finally {
                     runCatching { if (wifi?.isHeld == true) wifi.release() }
                     refreshCounts()
-                    _progress.value = _progress.value.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0, dayBytes = budget.used())
+                    _progress.update { it.copy(running = false, current = null, sent = 0, total = 0, active = 0, speed = 0, dayBytes = budget.used()) }
                 }
             } finally {
                 pass.unlock()
@@ -525,7 +526,7 @@ class VaultUploader @Inject constructor(
 
     private fun noteEnd(text: String) {
         lastEnd = "${clock(System.currentTimeMillis())} $text"
-        _progress.value = _progress.value.copy(lastEnd = lastEnd)
+        _progress.update { it.copy(lastEnd = lastEnd) }
     }
 
     /**
@@ -551,7 +552,7 @@ class VaultUploader @Inject constructor(
             else -> null
         } ?: return
         notice = told
-        _progress.value = _progress.value.copy(notice = told)
+        _progress.update { it.copy(notice = told) }
         if (reason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) showPaused(told)
     }
 

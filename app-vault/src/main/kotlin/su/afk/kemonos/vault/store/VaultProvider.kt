@@ -80,7 +80,13 @@ class VaultProvider : ContentProvider() {
             throw FileNotFoundException(error.message ?: "not available")
         }
         val storage = context!!.getSystemService(StorageManager::class.java)
-        return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, Callback(reader), handler)
+        return try {
+            storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, Callback(reader), handler)
+        } catch (error: Exception) {
+            /** No descriptor: nobody would ever close the reader's file. */
+            reader.close()
+            throw FileNotFoundException(error.message ?: "not available")
+        }
     }
 
     private class Callback(private val reader: VaultReader) : ProxyFileDescriptorCallback() {

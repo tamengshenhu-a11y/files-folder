@@ -321,6 +321,16 @@ class VaultSession @Inject constructor(
     suspend fun create(passphrase: CharArray): Result<Unit> = lock.withLock {
         val email = account ?: return@withLock Result.failure(IllegalStateException("no account"))
         runCatching {
+            /**
+             * A vault already there (made by an earlier try whose answer was
+             * lost, or by another phone) is opened with its passphrase: a
+             * second vault would hide the files of the first.
+             */
+            findVault()?.let { found ->
+                remember(found)
+                _status.value = VaultStatus.Locked(email, found.vaultId)
+                return@runCatching
+            }
             withContext(Dispatchers.Default) {
                 val key = MasterKey.generate()
                 val vaultId = Primitives.toB64Url(Primitives.randomBytes(12))
@@ -332,7 +342,10 @@ class VaultSession @Inject constructor(
                 open(placed, key)
                 _status.value = VaultStatus.Ready(email, vaultId)
             }
-        }.onFailure { error -> if (error is Exception) _status.value = problemStatus(email, error) }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            if (error is Exception) _status.value = problemStatus(email, error)
+        }
     }
 
     /** Opens the vault with its passphrase. false: wrong passphrase. */
@@ -342,10 +355,11 @@ class VaultSession @Inject constructor(
         runCatching {
             val wrapped = PassphraseWrap.decode(api.readSmall(placed.keyFileId)) ?: error("鍵ファイルを読めません")
             val key = withContext(Dispatchers.Default) { PassphraseWrap.unwrap(wrapped, passphrase) } ?: return@runCatching false
-            open(placed, key)
+            /** Keystore and a prefs commit: off the main thread. */
+            withContext(Dispatchers.IO) { open(placed, key) }
             _status.value = VaultStatus.Ready(email, placed.vaultId)
             true
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /** Seals the same master key with a new passphrase. false: the current one is wrong. */
@@ -358,7 +372,7 @@ class VaultSession @Inject constructor(
             api.replaceKeyFile(placed.keyFileId, PassphraseWrap.encode(rewrapped))
             key.destroy()
             true
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /** Takes the key off this phone; the vault on Drive stays. The passphrase opens it again. */

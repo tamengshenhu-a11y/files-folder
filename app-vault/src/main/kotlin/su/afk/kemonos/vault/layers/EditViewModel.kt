@@ -8,8 +8,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
@@ -169,6 +171,8 @@ class EditViewModel @Inject constructor(
     private val future = ArrayDeque<Visibility>()
     private val collapsed = HashSet<Int>()
     private var parents: Map<Int, Int?> = emptyMap()
+    /** Outlives the screen: closing a file must finish even after [onCleared]. */
+    private val closer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var paintJob: Job? = null
     private var openJob: Job? = null
     private var saveJob: Job? = null
@@ -384,17 +388,26 @@ class EditViewModel @Inject constructor(
     }
 
     private fun closeDoc() {
-        openJob?.cancel()
-        paintJob?.cancel()
-        saveJob?.cancel()
-        thumbJob?.cancel()
-        doc?.close()
+        val jobs = listOfNotNull(openJob, paintJob, saveJob, thumbJob)
+        jobs.forEach { it.cancel() }
+        val oldDoc = doc
+        val oldWork = workDir
         doc = null
         docFile = null
         docShown = null
         preview = null
-        workDir?.deleteRecursively()
         workDir = null
+        /**
+         * Closed only once its jobs have stopped: a paint still reading a
+         * closed file would fail and write its error (or the old picture)
+         * into the next file's screen. Off the main thread, as the file and
+         * its work folder can be big.
+         */
+        closer.launch {
+            jobs.forEach { it.join() }
+            oldDoc?.close()
+            oldWork?.deleteRecursively()
+        }
     }
 
     private var docShown: File? = null
@@ -608,6 +621,9 @@ class EditViewModel @Inject constructor(
                     LayerBitmaps.toBitmap(surface)
                 }
             }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            /** Stopped, or another file opened meanwhile: this result is not for the screen. */
+            ensureActive()
+            if (doc !== current) return@launch
             val image = bitmap.getOrNull()
             android.util.Log.i(TAG, "painted in ${System.currentTimeMillis() - started} ms" + (bitmap.exceptionOrNull()?.let { " failed: $it" } ?: ""))
             editor {
@@ -646,9 +662,13 @@ class EditViewModel @Inject constructor(
                 if (now - last > 300) {
                     last = now
                     val snapshot = HashMap(done)
+                    ensureActive()
+                    if (doc !== current) return@launch
                     editor { copy(thumbs = snapshot) }
                 }
             }
+            ensureActive()
+            if (doc !== current) return@launch
             editor { copy(thumbs = HashMap(done)) }
         }
     }
