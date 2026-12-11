@@ -340,11 +340,24 @@ class EditViewModel @Inject constructor(
                 }
                 val work = root.newWorkDir().also { workDir = it }
                 runCatching { cache.materialize(node.id, File(work, node.name)) }.getOrElse { error ->
+                    /** Another file opened meanwhile: its screen must not get this one's error. */
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     editor { copy(loading = false, error = "Google ドライブから取り出せませんでした: ${error.message ?: error.javaClass.simpleName}") }
                     return@launch
                 }
             } else shown
-            val opened = withContext(Dispatchers.IO) { runCatching { LayerFiles.open(file, context.cacheDir) } }
+            /**
+             * Opened to the end even when left meanwhile, then closed: an open
+             * file nobody holds would never close, nor its plain CLIP copy go.
+             * The copy goes in the work folder (deleted with it) when there is one.
+             */
+            val opened = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { LayerFiles.open(file, workDir ?: context.cacheDir) }
+            }
+            if (!isActive) {
+                opened.getOrNull()?.let { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { it.close() } }
+                return@launch
+            }
             val loaded = opened.getOrElse { error ->
                 android.util.Log.w(TAG, "could not open ${file.name}", error)
                 editor { copy(loading = false, error = "開けませんでした: ${error.message ?: error.javaClass.simpleName}") }

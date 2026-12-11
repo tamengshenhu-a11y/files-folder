@@ -112,6 +112,8 @@ class StorageRoom(
     private val refreshBytes: Long = REFRESH_BYTES,
 ) {
     private val lock = Mutex()
+    /** One question to Drive at a time: the others wait for its answer instead of going ahead unchecked or asking again. */
+    private val readLock = Mutex()
     private var known: DriveRoom? = null
     private var readAt = Long.MIN_VALUE / 2
     /** Bytes that went up since Drive was asked, and bytes going up now. */
@@ -131,29 +133,33 @@ class StorageRoom(
          * minutes, and every [done] and [release] (also those of a stopped
          * pass) would wait behind it.
          */
-        val asked = lock.withLock {
-            if (now() - readAt > refreshMs || doneSince > refreshBytes) {
-                readAt = now()
-                doneSince
-            } else {
-                null
+        readLock.withLock {
+            val asked = lock.withLock {
+                if (now() - readAt > refreshMs || doneSince > refreshBytes) {
+                    readAt = now()
+                    doneSince
+                } else {
+                    null
+                }
+            }
+            if (asked != null) {
+                val fresh = try {
+                    read()
+                } catch (cancelled: CancellationException) {
+                    /** Stopped before Drive answered: the next reserve asks again. */
+                    lock.withLock { readAt = Long.MIN_VALUE / 2 }
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (fresh != null) lock.withLock {
+                    known = fresh
+                    /** What went up while Drive was asked is not in its answer yet. */
+                    doneSince = (doneSince - asked).coerceAtLeast(0)
+                }
             }
         }
-        val fresh = if (asked == null) null else try {
-            read()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-        lock.withLock {
-            if (fresh != null && asked != null) {
-                known = fresh
-                /** What went up while Drive was asked is not in its answer yet. */
-                doneSince = (doneSince - asked).coerceAtLeast(0)
-            }
-            fits(bytes)
-        }
+        lock.withLock { fits(bytes) }
     }
 
     private fun fits(bytes: Long) {

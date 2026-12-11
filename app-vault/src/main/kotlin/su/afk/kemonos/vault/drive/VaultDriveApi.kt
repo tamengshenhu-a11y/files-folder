@@ -514,6 +514,8 @@ class VaultDriveApi(
                 renewed = true
                 uploadStatus(session, upload)
             } catch (error: IOException) {
+                /** A stop cancels the call, which reads as a lost connection: it must stay a stop. */
+                currentCoroutineContext().ensureActive()
                 if (error is DriveAuthException || error is DriveLimitReached) throw error
                 if (error is DriveHttpException) {
                     if (error.rateLimited) {
@@ -601,8 +603,16 @@ class VaultDriveApi(
                 .build()
             client.newCall(request).executeCancellable { response ->
                 check(response, token)
-                /** A range Drive ignored would read the whole file into memory. */
-                if (range != null && response.code != 206) throw DriveHttpException(response.code, null, "range not honoured")
+                /**
+                 * A range Drive ignored would read the whole file into memory.
+                 * A whole small file (the range from 0 runs past its end) may
+                 * come as a plain 200 and is taken.
+                 */
+                if (range != null && response.code != 206) {
+                    val length = response.body.contentLength()
+                    val whole = range.first == 0L && length in 0..(range.last + 1)
+                    if (!whole) throw DriveHttpException(response.code, null, "range not honoured")
+                }
                 response.body.bytes().also { limits.downloaded(it.size.toLong()) }
             }
         }
@@ -650,7 +660,8 @@ class VaultDriveApi(
             try {
                 return block()
             } catch (_: TokenRenewed) {
-                if (renewed) throw DriveAuthException("Drive refused the renewed token")
+                /** A long download that got bytes since the last renewal may meet a second expiry. */
+                if (renewed && !progressed()) throw DriveAuthException("Drive refused the renewed token")
                 renewed = true
             } catch (error: DriveHttpException) {
                 if (error.rateLimited) {

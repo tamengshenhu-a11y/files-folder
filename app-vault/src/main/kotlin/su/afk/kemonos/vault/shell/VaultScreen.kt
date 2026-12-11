@@ -175,8 +175,14 @@ class VaultViewModel @Inject constructor(
         }
         run {
             session.create(passphrase.toCharArray()).fold(
-                onSuccess = { _message.value = "保管庫を作りました。パスフレーズは忘れないよう控えてください（再発行できません）。" },
-                onFailure = { _message.value = "作れませんでした: ${it.message ?: it.javaClass.simpleName}" },
+                onSuccess = { made ->
+                    _message.value = if (made) "保管庫を作りました。パスフレーズは忘れないよう控えてください（再発行できません）。"
+                    else "この Google ドライブにあった保管庫を、入力したパスフレーズで開きました"
+                },
+                onFailure = {
+                    _message.value = if (it is VaultSession.VaultExistsException) it.message
+                    else "作れませんでした: ${it.message ?: it.javaClass.simpleName}"
+                },
             )
         }
     }
@@ -213,17 +219,20 @@ class VaultViewModel @Inject constructor(
 
     fun uploadNow() = uploader.sendNow()
 
+    /** Cache changes one after the other, in the order they were asked for. */
+    private val cacheIo = Dispatchers.IO.limitedParallelism(1)
+
     fun setCacheLimit(bytes: Long) {
         _cacheLimit.value = bytes
         /** A lower limit deletes files: off the main thread. */
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(cacheIo) {
             cache.limitBytes = bytes
             _cacheUsed.value = cache.usedBytes()
         }
     }
 
     fun clearCache() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(cacheIo) {
             cache.clear()
             _cacheUsed.value = cache.usedBytes()
         }

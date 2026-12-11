@@ -92,7 +92,7 @@ class VaultCache @Inject constructor(
                 /** Decrypted heads leave memory at once; deleting the files (up to the cache limit) runs off the main thread. */
                 prefetchJob?.cancel()
                 heads.evictAll()
-                prefetchScope.launch { clear() }
+                prefetchScope.launch { if (session.key() == null) clear() }
             }
         }
     }
@@ -107,7 +107,10 @@ class VaultCache @Inject constructor(
             heads.get(id)?.let { return@with it }
             withContext(Dispatchers.IO) {
                 val bytes = headBytes(id) ?: return@withContext null
-                runCatching { VaultHead.parse(bytes, key) }.getOrNull()?.also { heads.put(id, it) }
+                runCatching { VaultHead.parse(bytes, key) }.getOrNull()?.also {
+                    /** Locked meanwhile: a decrypted head must not come back into memory. */
+                    if (session.key() === key) heads.put(id, it)
+                }
             }
         }
     }

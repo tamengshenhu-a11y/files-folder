@@ -317,8 +317,11 @@ class VaultSession @Inject constructor(
         return null
     }
 
-    /** Makes the vault on Drive with [passphrase]. */
-    suspend fun create(passphrase: CharArray): Result<Unit> = lock.withLock {
+    /** This Drive has a vault already, sealed with another passphrase: the person opens it with that one. */
+    class VaultExistsException : IllegalStateException("この Google ドライブには保管庫がすでにあります。作ったときのパスフレーズで開いてください")
+
+    /** Makes the vault on Drive with [passphrase]. true: made; false: the one already there opened with it. */
+    suspend fun create(passphrase: CharArray): Result<Boolean> = lock.withLock {
         val email = account ?: return@withLock Result.failure(IllegalStateException("no account"))
         runCatching {
             /**
@@ -328,8 +331,15 @@ class VaultSession @Inject constructor(
              */
             findVault()?.let { found ->
                 remember(found)
+                val wrapped = PassphraseWrap.decode(api.readSmall(found.keyFileId))
+                val key = wrapped?.let { withContext(Dispatchers.Default) { PassphraseWrap.unwrap(it, passphrase) } }
+                if (key != null) {
+                    withContext(Dispatchers.IO) { open(found, key) }
+                    _status.value = VaultStatus.Ready(email, found.vaultId)
+                    return@runCatching false
+                }
                 _status.value = VaultStatus.Locked(email, found.vaultId)
-                return@runCatching
+                throw VaultExistsException()
             }
             withContext(Dispatchers.Default) {
                 val key = MasterKey.generate()
@@ -342,9 +352,11 @@ class VaultSession @Inject constructor(
                 open(placed, key)
                 _status.value = VaultStatus.Ready(email, vaultId)
             }
+            true
         }.onFailure { error ->
             if (error is CancellationException) throw error
-            if (error is Exception) _status.value = problemStatus(email, error)
+            /** The vault there is shown locked, ready for its own passphrase. */
+            if (error is Exception && error !is VaultExistsException) _status.value = problemStatus(email, error)
         }
     }
 

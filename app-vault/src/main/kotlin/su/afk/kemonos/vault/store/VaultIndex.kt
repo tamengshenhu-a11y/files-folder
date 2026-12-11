@@ -65,6 +65,8 @@ class VaultIndex @Inject constructor(
     private val file = File(context.noBackupFilesDir, "vault-index.sealed")
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
+    /** One write at a time: a slow write of a big index must not share its temp file with the next. */
+    private val writeLock = Mutex()
 
     private val _tree = MutableStateFlow<VaultTree?>(null)
 
@@ -106,17 +108,29 @@ class VaultIndex @Inject constructor(
             json.decodeFromString(StoredIndex.serializer(), plain.decodeToString())
         }.getOrNull()?.takeIf { it.vaultId == place.vaultId && it.rootId == place.rootId }
         if (stored != null) {
-            packs.clear()
+            val opened = HashMap<String, PackInfo>()
             stored.packs.forEach { kept ->
                 val sealed = su.afk.kemonos.vault.crypto.Primitives.fromB64Url(kept.sealed) ?: return@forEach
-                openPack(key, kept.id, sealed, kept.deleted.toSet())?.let { packs[kept.id] = it }
+                openPack(key, kept.id, sealed, kept.deleted.toSet())?.let { opened[kept.id] = it }
             }
-            _tree.value = VaultTree.of(place.rootId, stored.nodes)
+            /** Locked or switched while the file was read: the old vault's tree must not come back. */
+            val current = lock.withLock {
+                if (session.key() !== key || session.place != place) return@withLock false
+                packs.clear()
+                packs.putAll(opened)
+                _tree.value = VaultTree.of(place.rootId, stored.nodes)
+                true
+            }
+            if (!current) return
             _sync.value = _sync.value.copy(syncedAt = stored.syncedAt)
             if (System.currentTimeMillis() - stored.syncedAt > STALE_MS) refresh()
         } else {
-            _tree.value = VaultTree.empty(place.rootId)
-            refresh()
+            val current = lock.withLock {
+                if (session.key() !== key || session.place != place) return@withLock false
+                _tree.value = VaultTree.empty(place.rootId)
+                true
+            }
+            if (current) refresh()
         }
     }
 
@@ -152,7 +166,10 @@ class VaultIndex @Inject constructor(
                  * listing ran: what it read belongs to the old vault and must
                  * not come back into memory or be sealed under the new one.
                  */
-                if (session.key() !== key || session.place != place) return@withLock false
+                if (session.key() !== key || session.place != place) {
+                    synchronized(addedDuringSync) { addedDuringSync.clear() }
+                    return@withLock false
+                }
                 packs.keys.retainAll(found.keys + recentPacks())
                 packs.putAll(found)
                 /** Items this app put up while the listing ran may be missing from its pages. */
@@ -406,9 +423,6 @@ class VaultIndex @Inject constructor(
             write(syncedAt ?: _sync.value.syncedAt)
         }
     }
-
-    /** One write at a time: a slow write of a big index must not share its temp file with the next. */
-    private val writeLock = Mutex()
 
     private suspend fun write(syncedAt: Long) = writeLock.withLock { writeNow(syncedAt) }
 
